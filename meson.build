@@ -457,6 +457,30 @@ if not cb1_native_opt.disabled()
     features += {'cb1-native-stack': true}
 endif
 
+# Independent, explicit Windows SDR candidate. Keep Linux GLES and the native
+# modified-stack build unchanged unless this experimental option is enabled.
+cb1_d3d11_opt = get_option('cb1-d3d11-adapter')
+features += {'cb1-d3d11-adapter': false}
+if not cb1_d3d11_opt.disabled()
+    if not win32 or not features['gpl'] or not features['cb1-native-stack'] or features['cb1-adapter']
+        error('CB1 D3D11 adapter requires Windows GPL and matched native stack, not GLES')
+    endif
+    cb1_d3d11_core = dependency('dvbridge-sdr-d3d11', required: true)
+    cb1_d3d11_probe = cc.run('''
+        #include <dvbridge_sdr_d3d11.h>
+        #include "common/cb1_native_stack_abi.h"
+        int main(void) { return !mp_cb1_native_stack_abi_supported() || dvbridge_sdr_d3d11_create(0) != 0; }
+    ''', args: ['-I' + meson.project_source_root()],
+         dependencies: [cb1_d3d11_core, libavcodec, libavutil, libplacebo, hdr210_cb1_dep],
+         name: 'Windows CB1 staged SDR ABI')
+    if not cb1_d3d11_probe.compiled() or cb1_d3d11_probe.returncode() != 0
+        error('CB1 D3D11 requires matched staged SDR SDK')
+    endif
+    dependencies += cb1_d3d11_core
+    sources += files('video/out/gpu_next/cb1/adapter.c')
+    features += {'cb1-adapter': true, 'cb1-d3d11-adapter': true}
+endif
+
 mswin_flags = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-DUNICODE',
                '-DCOBJMACROS', '-DINITGUID', '-DNOMINMAX',
                '-D_USE_MATH_DEFINES', '-DWIN32_LEAN_AND_MEAN',

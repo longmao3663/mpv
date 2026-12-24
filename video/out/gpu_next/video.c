@@ -36,8 +36,10 @@
 #include "config.h"
 #if HAVE_CB1_ADAPTER
 #include "cb1/adapter.h"
+#if !HAVE_CB1_D3D11_ADAPTER
 #include <libplacebo/opengl.h>
 #include <GLES3/gl3.h>
+#endif
 #endif
 #include "common/common.h"
 #include "common/stats.h"

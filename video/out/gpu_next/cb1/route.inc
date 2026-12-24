@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Single-frame, opaque original-DV, GLES-only native swapchain adapter.
+ * Single-frame, opaque original-DV, native swapchain adapter.
  * Included by video.c to retain ownership of the existing frame queue.
  */
 static bool cb1_reject(struct mppl_video *p, const char *reason)
@@ -58,7 +58,7 @@ static void cb1_route_update(struct mppl_video *p)
         p->cb1 = mp_cb1_create(p->gpu, p->cb1_mode);
     }
     if (!p->cb1 && p->cb1_mode != MP_CB1_OFF)
-        cb1_reject(p, "matched FFmpeg/CB1 ABI, current GLES context or native swapchain not available");
+        cb1_reject(p, "matched FFmpeg/CB1 ABI, compatible native GPU context or swapchain not available");
 }
 
 static AVBufferRef *cb1_original_metadata(struct mp_image *img)
@@ -103,6 +103,18 @@ static pl_fmt cb1_cache_format(pl_gpu gpu, pl_fmt surface)
         surface->num_components < 3 || surface->num_components > 4)
         return NULL;
     const enum pl_fmt_caps need = PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_BLITTABLE;
+#if HAVE_CB1_D3D11_ADAPTER
+    // Identical native format only: D3D11 CopySubresourceRegion must not
+    // enter libplacebo's scaling or format-conversion fallback. BGRA storage
+    // is acceptable because sampled/host component order is preserved.
+    if (surface->opaque || surface->num_planes || surface->num_components != 4 ||
+        surface->texel_size != 4 || (surface->caps & need) != need)
+        return NULL;
+    for (int c=0;c<4;c++)
+        if (surface->component_depth[c] != 8 || surface->host_bits[c] != 8)
+            return NULL;
+    return surface;
+#else
     pl_fmt transfer_emulated = NULL;
     for (int i = 0; i < gpu->num_formats; i++) {
         pl_fmt fmt = gpu->formats[i];
@@ -122,6 +134,7 @@ static pl_fmt cb1_cache_format(pl_gpu gpu, pl_fmt surface)
             transfer_emulated = fmt;
     }
     return transfer_emulated;
+#endif
 }
 
 // Copy actual resolved RGB codes to the accepted native framebuffer. Check
@@ -131,6 +144,17 @@ static bool cb1_blit_to_output(struct mppl_video *p, pl_tex cache, pl_tex output
 {
     if (pl_gpu_is_failed(p->gpu))
         return false;
+#if HAVE_CB1_D3D11_ADAPTER
+    if (!mp_cb1_runtime_supported(p->gpu) || !cache || !output || cache==output ||
+        cache->params.format!=output->params.format || !cache->params.blit_src ||
+        !output->params.blit_dst || cache->params.w!=output->params.w ||
+        cache->params.h!=output->params.h)
+        return false;
+    const pl_rect3d rc={.x1=cache->params.w,.y1=cache->params.h,.z1=1};
+    pl_tex_blit(p->gpu,pl_tex_blit_params(.src=cache,.dst=output,.src_rc=rc,.dst_rc=rc));
+    pl_gpu_finish(p->gpu);
+    return !pl_gpu_is_failed(p->gpu);
+#else
     GLuint src = 0, dst = 0;
     pl_opengl_unwrap(p->gpu, cache, NULL, NULL, &src);
     pl_opengl_unwrap(p->gpu, output, NULL, NULL, &dst);
@@ -166,6 +190,7 @@ static bool cb1_blit_to_output(struct mppl_video *p, pl_tex cache, pl_tex output
         glEnable(GL_SCISSOR_TEST);
     return ok && err == GL_NO_ERROR && glGetError() == GL_NO_ERROR &&
            !pl_gpu_is_failed(p->gpu);
+#endif
 }
 
 static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
@@ -178,7 +203,7 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
                            struct mp_image_params *target_params)
 {
     if (!p->cb1 || !p->hdr210_vo)
-        return cb1_reject(p, "matched native GLES adapter not available");
+        return cb1_reject(p, "matched native CB1 adapter not available");
     if (p->cb1_pending)
         return cb1_reject(p, "previous CB1 candidate was not submitted");
     if (p->want_seek_reset) {
@@ -246,7 +271,7 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
         if (target_unknown || display->transfer != PL_COLOR_TRC_PQ ||
             actual.color.transfer != PL_COLOR_TRC_PQ ||
             actual.color.primaries != PL_COLOR_PRIM_BT_2020)
-            return cb1_reject(p, "HDR10 not negotiated on this native GLES display");
+            return cb1_reject(p, "HDR10 not negotiated on this native display");
     } else if (actual.color.transfer == PL_COLOR_TRC_SRGB &&
                p->cb1_assume_gamma22) {
         // Deliberate calibrated/unmanaged desktop gamma assumption, not
@@ -283,7 +308,11 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
                    output->params.format->component_depth[3], cache_fmt->name);
     if (!pl_tex_recreate(p->gpu, &p->cb1_cache, pl_tex_params(
             .w=output->params.w, .h=output->params.h, .format=cache_fmt,
-            .blit_src=true, .blit_dst=true, .renderable=true)))
+            .blit_src=true, .blit_dst=true, .renderable=true,
+#if HAVE_CB1_D3D11_ADAPTER
+            .host_readable=true,
+#endif
+            )))
         return cb1_reject(p, "could not reserve same-format encoded redraw cache");
 
     // Resolve directly into a renderable matching texture. The wrapped
@@ -365,6 +394,31 @@ static void cb1_route_screenshot(struct mppl_video *p, struct voctrl_screenshot 
         MP_ERR(p, "CB1 window screenshot: exact range, transfer or bit depth not supported by tagged PNG capture.\n");
         return;
     }
+#if HAVE_CB1_D3D11_ADAPTER
+    if (hdr || bits!=8 || fmt->num_components!=4 || fmt->texel_size!=4 ||
+        !tex->params.host_readable || w<=0 || h<=0 || (size_t)w>SIZE_MAX/4/(size_t)h)
+        return;
+    for(int c=0;c<4;c++)if(fmt->host_bits[c]!=8)return;
+    struct mp_image *image=mp_image_alloc(IMGFMT_RGB0,w,h);
+    if(!image)return;
+    if(!pl_tex_download(p->gpu,pl_tex_transfer_params(.tex=tex,
+             .ptr=image->planes[0],.row_pitch=image->stride[0]))){
+        talloc_free(image);return;
+    }
+    for(int y=0;y<h;y++){
+        uint8_t *row=image->planes[0]+y*image->stride[0];
+        for(int x=0;x<w;x++){
+            uint8_t host[4],rgb[4]={0,0,0,255};
+            memcpy(host,row+4*x,4);
+            for(int c=0;c<4;c++){
+                int index=fmt->sample_order[c];
+                if(index<0 || index>3){talloc_free(image);return;}
+                rgb[index]=host[c];
+            }
+            memcpy(row+4*x,rgb,4);
+        }
+    }
+#else
     GLuint fbo = 0;
     pl_opengl_unwrap(p->gpu, tex, NULL, NULL, &fbo);
     if (!fbo) {
@@ -435,7 +489,8 @@ static void cb1_route_screenshot(struct mppl_video *p, struct voctrl_screenshot 
         }
     }
     talloc_free(packed);
-    // GL readback rows are in framebuffer coordinate order; reuse the exact
+#endif
+    // Readback rows are in framebuffer coordinate order; reuse the exact
     // resolved target orientation, not the original decoder orientation.
     if (p->cb1_flip)
         mp_image_vflip(image);

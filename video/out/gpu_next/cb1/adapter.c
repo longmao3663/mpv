@@ -6,13 +6,22 @@
 #include "adapter.h"
 #include <stdlib.h>
 #include <math.h>
+#if HAVE_CB1_D3D11_ADAPTER
+#include <libplacebo/d3d11.h>
+#include <dvbridge_sdr_d3d11.h>
+#include <dvbridge_placebo.h>
+#include "common/cb1_native_stack_abi.h"
+#else
 #include <dlfcn.h>
 #include <EGL/egl.h>
 #include <libplacebo/opengl.h>
+#endif
 #include <libplacebo/shaders/colorspace.h>
 #include <libavutil/dovi_meta.h>
 #include <libavcodec/avcodec.h>
+#if !HAVE_CB1_D3D11_ADAPTER
 #include <dvbridge_render.h>
+#endif
 #include <dvbridge_metadata_bounds.h>
 #if HAVE_HDR210
 #include <hdr210_gpu_common.h>
@@ -20,8 +29,12 @@
 
 struct mp_cb1 {
     pl_gpu gpu;
+#if HAVE_CB1_D3D11_ADAPTER
+    struct dvbridge_sdr_d3d11 *renderer;
+#else
     EGLContext context;
     struct dvbridge_renderer *renderer;
+#endif
     struct cb1_host guard;
     struct dvbridge_identity identity;
     pl_tex prepared_target; // non-owning; exact target only
@@ -29,6 +42,7 @@ struct mp_cb1 {
     bool failed;
 };
 
+#if !HAVE_CB1_D3D11_ADAPTER
 static bool matched_provider(void *anchor, const char *marker)
 {
     Dl_info info, found;
@@ -44,9 +58,13 @@ static bool matched_provider(void *anchor, const char *marker)
     dlclose(handle);
     return ok;
 }
+#endif
 
 bool mp_cb1_stack_abi_supported(void)
 {
+#if HAVE_CB1_D3D11_ADAPTER
+    return mp_cb1_native_stack_abi_supported();
+#else
     // Stock libs can share SONAME/version. Both the actual decoder producer
     // and metadata utility provider used by this process must carry the marker.
     bool ff_ok = matched_provider((void *)av_dovi_alloc, "av_dovi_cb1_metadata_abi") &&
@@ -68,32 +86,49 @@ bool mp_cb1_stack_abi_supported(void)
            pl_cb1_expert_tone_abi() == PL_CB1_EXPERT_TONE_ABI &&
            pl_cb1_dovi_reference_abi() == PL_CB1_DOVI_REFERENCE_ABI &&
            pl_cb1_fel_filter_abi() == PL_CB1_FEL_FILTER_API;
+#endif
 }
 
 bool mp_cb1_runtime_supported(pl_gpu gpu)
 {
+#if HAVE_CB1_D3D11_ADAPTER
+    pl_d3d11 device = gpu ? pl_d3d11_get(gpu) : NULL;
+    return device && !device->software && mp_cb1_stack_abi_supported() && !pl_gpu_is_failed(gpu);
+#else
     return gpu && pl_opengl_get(gpu) && gpu->glsl.gles &&
            mp_cb1_stack_abi_supported() && !pl_gpu_is_failed(gpu);
+#endif
 }
 
 struct mp_cb1 *mp_cb1_create(pl_gpu gpu, enum mp_cb1_output output)
 {
     // Compiled default-off. CB1's default Core build links GLES directly;
     // native GL/Vulkan forwarding or separately created contexts are not admitted.
+#if HAVE_CB1_D3D11_ADAPTER
+    if (output != MP_CB1_SDR || !mp_cb1_runtime_supported(gpu))
+        return NULL;
+#else
     if (output != MP_CB1_SDR && output != MP_CB1_HDR10)
         return NULL;
     if (!mp_cb1_runtime_supported(gpu) || eglGetCurrentContext() == EGL_NO_CONTEXT)
         return NULL;
+#endif
     struct mp_cb1 *s = calloc(1, sizeof(*s));
     if (!s)
         return NULL;
+#if HAVE_CB1_D3D11_ADAPTER
+    s->renderer = dvbridge_sdr_d3d11_create(gpu);
+#else
     s->renderer = dvbridge_renderer_create(gpu);
+#endif
     if (!s->renderer) {
         free(s);
         return NULL;
     }
     s->gpu = gpu;
+#if !HAVE_CB1_D3D11_ADAPTER
     s->context = eglGetCurrentContext();
+#endif
     cb1_host_init(&s->guard);
     return s;
 }
@@ -147,7 +182,11 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
                                  struct cb1_host_ticket *ticket)
 {
     if (!s || s->failed || !p || !ticket || s->prepared_target ||
+#if HAVE_CB1_D3D11_ADAPTER
+        p->output != MP_CB1_SDR || !mp_cb1_runtime_supported(s->gpu))
+#else
         eglGetCurrentContext() != s->context)
+#endif
         return MP_CB1_UNAVAILABLE;
     struct dvbridge_policy policy = { .revision = p->revision };
     int w, h, tw, th;
@@ -255,7 +294,11 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
         return MP_CB1_POLICY_REJECTED;
     }
     if (dvbridge_policy_validate(&policy) != DVBRIDGE_POLICY_VALID ||
+#if HAVE_CB1_D3D11_ADAPTER
+        policy.mode != DVBRIDGE_MODE_SDR)
+#else
         !dvbridge_renderer_supports_mode(s->renderer, policy.mode))
+#endif
         return MP_CB1_POLICY_REJECTED;
     const struct cb1_host_frame frame = {
         .source=fel ? CB1_HOST_DV_FEL : mel ? CB1_HOST_DV_MEL : CB1_HOST_DV_SINGLE,
@@ -264,8 +307,12 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
     };
     const struct cb1_host_caps caps = {
         .reference_abi_verified=true,
+#if HAVE_CB1_D3D11_ADAPTER
+        .reference_fel_supported=fel && mp_cb1_runtime_supported(s->gpu),
+#else
         .reference_fel_supported=fel && dvbridge_renderer_supports_mode(s->renderer,
                                                                     DVBRIDGE_MODE_MASTER_REFERENCE),
+#endif
     };
     if (cb1_host_prepare(&s->guard, CB1_HOST_REFERENCE, &frame, &caps, ticket) != CB1_HOST_OK)
         return MP_CB1_HOST_REJECTED;
@@ -278,6 +325,11 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
     const pl_tex tex = p->target->planes[0].texture;
     const bool flip = p->target->planes[0].flipped;
     bool rgb_ok, resolve_ok;
+#if HAVE_CB1_D3D11_ADAPTER
+    rgb_ok = dvbridge_sdr_d3d11_prepare(s->renderer,&policy,&s->identity,
+                 &admitted,p->metadata,p->metadata_size,p->pts,el_pts,geometry);
+    resolve_ok = rgb_ok && dvbridge_sdr_d3d11_resolve(s->renderer,tex,flip,p->limited,p->bits);
+#else
     if (p->output == MP_CB1_HDR10) {
         rgb_ok = dvbridge_render_hdr10_policy_rgb(s->renderer, &policy, &s->identity,
                  &admitted, p->metadata, p->metadata_size, p->pts, el_pts, geometry);
@@ -287,6 +339,7 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
                  &admitted, p->metadata, p->metadata_size, p->pts, el_pts, geometry);
         resolve_ok = rgb_ok && dvbridge_render_sdr_policy_resolve(s->renderer, tex, flip, p->limited, p->bits);
     }
+#endif
     // Deliberately synchronous conservative import retirement; no fabricated
     // reusable Vulkan/GL fences and no async texture reuse. A lost device must
     // quarantine the caller-owned targets/imports until graphics teardown.
@@ -296,14 +349,26 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
         cb1_host_finish(&s->guard, *ticket, false);
         return MP_CB1_GPU_LOST;
     }
-    const struct dvbridge_hdr10_policy_output *out =
-        dvbridge_render_policy_output(s->renderer);
-    if (!rgb_ok || !resolve_ok || !out || !out->resolved || out->final_target != tex ||
+#if HAVE_CB1_D3D11_ADAPTER
+    const struct dvbridge_sdr_d3d11_receipt *out = dvbridge_sdr_d3d11_output(s->renderer);
+#else
+    const struct dvbridge_hdr10_policy_output *out = dvbridge_render_policy_output(s->renderer);
+#endif
+    if (!rgb_ok || !resolve_ok || !out ||
+#if HAVE_CB1_D3D11_ADAPTER
+        out->target != tex ||
+#else
+        !out->resolved || out->final_target != tex ||
+#endif
         !dvbridge_identity_equal(&out->identity, &s->identity) ||
         out->container.primaries != p->target->color.primaries ||
         out->container.transfer != p->target->color.transfer ||
         out->fel_reconstructed != fel) {
+#if HAVE_CB1_D3D11_ADAPTER
+        dvbridge_sdr_d3d11_cancel(s->renderer);
+#else
         dvbridge_render_policy_cancel(s->renderer);
+#endif
         cb1_host_finish(&s->guard, *ticket, false);
         return !rgb_ok ? MP_CB1_RGB_FAILED :
                !resolve_ok ? MP_CB1_RESOLVE_FAILED : MP_CB1_RECEIPT_REJECTED;
@@ -323,9 +388,17 @@ bool mp_cb1_prepared_signal(const struct mp_cb1 *s, struct pl_color_space *color
 {
     if (!s || !s->prepared_target || !color)
         return false;
-    const struct dvbridge_hdr10_policy_output *out =
-        dvbridge_render_policy_output(s->renderer);
-    if (!out || !out->resolved || out->final_target != s->prepared_target ||
+#if HAVE_CB1_D3D11_ADAPTER
+    const struct dvbridge_sdr_d3d11_receipt *out = dvbridge_sdr_d3d11_output(s->renderer);
+#else
+    const struct dvbridge_hdr10_policy_output *out = dvbridge_render_policy_output(s->renderer);
+#endif
+    if (!out ||
+#if HAVE_CB1_D3D11_ADAPTER
+        out->target != s->prepared_target ||
+#else
+        !out->resolved || out->final_target != s->prepared_target ||
+#endif
         !dvbridge_identity_equal(&out->identity, &s->identity))
         return false;
     *color = out->container;
@@ -344,9 +417,17 @@ bool mp_cb1_presented(struct mp_cb1 *s, struct cb1_host_ticket ticket, pl_tex ta
         return false;
     bool ok = cb1_host_finish(&s->guard, ticket, accepted);
     if (ok)
+#if HAVE_CB1_D3D11_ADAPTER
+        ok = dvbridge_sdr_d3d11_commit(s->renderer, &s->identity, target);
+#else
         ok = dvbridge_render_policy_commit(s->renderer, &s->identity, target);
+#endif
     if (!ok)
+#if HAVE_CB1_D3D11_ADAPTER
+        dvbridge_sdr_d3d11_cancel(s->renderer);
+#else
         dvbridge_render_policy_cancel(s->renderer);
+#endif
     s->prepared_target = NULL;
     return ok;
 }
@@ -355,8 +436,12 @@ void mp_cb1_reset(struct mp_cb1 *s)
 {
     if (!s || s->failed)
         return;
+#if HAVE_CB1_D3D11_ADAPTER
+    dvbridge_sdr_d3d11_reset(s->renderer);
+#else
     dvbridge_render_policy_cancel(s->renderer);
     dvbridge_renderer_reset(s->renderer);
+#endif
     cb1_host_discontinuity(&s->guard);
     s->prepared_target = NULL;
 }
@@ -367,6 +452,10 @@ void mp_cb1_destroy(struct mp_cb1 *s)
         return;
     // Caller has retained the current original GLES context and completed
     // display retirement (or explicitly torn down the failed device).
+#if HAVE_CB1_D3D11_ADAPTER
+    dvbridge_sdr_d3d11_destroy(s->renderer);
+#else
     dvbridge_renderer_destroy(s->renderer);
+#endif
     free(s);
 }

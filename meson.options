@@ -137,3 +137,5 @@ option('cb1-adapter', type: 'feature', value: 'disabled', description: 'Build th
 
 # Windows native D3D11/Vulkan, matched modified libraries; does NOT enable CB1 GLES.
 option('cb1-native-stack', type: 'feature', value: 'disabled', description: 'Require the matched CB1 FFmpeg/libplacebo/HDR210 ABI for Windows native rendering')
+
+option('cb1-d3d11-adapter', type: 'feature', value: 'disabled', description: 'Experimental native D3D11 CB1 staged SDR adapter; requires matched native stack')
