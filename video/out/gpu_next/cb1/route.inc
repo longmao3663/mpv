@@ -122,6 +122,50 @@ static pl_fmt cb1_cache_format(pl_gpu gpu, pl_fmt surface)
     return transfer_emulated;
 }
 
+// Copy actual resolved RGB codes to the accepted native framebuffer. Check
+// the GL operation explicitly rather than assuming that a non-lost GPU
+// implies that the framebuffer blit worked.
+static bool cb1_blit_to_output(struct mppl_video *p, pl_tex cache, pl_tex output)
+{
+    if (pl_gpu_is_failed(p->gpu))
+        return false;
+    GLuint src = 0, dst = 0;
+    pl_opengl_unwrap(p->gpu, cache, NULL, NULL, &src);
+    pl_opengl_unwrap(p->gpu, output, NULL, NULL, &dst);
+    if (!src || cache->params.w != output->params.w ||
+        cache->params.h != output->params.h)
+        return false;
+    GLint old_read, old_draw;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_read);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &old_draw);
+    GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, src);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst);
+    GLint src_encoding = 0, dst_encoding = 0;
+    glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING,
+                                          &src_encoding);
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,
+                                          dst ? GL_COLOR_ATTACHMENT0 : GL_BACK,
+                                          GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING,
+                                          &dst_encoding);
+    bool ok = src_encoding == GL_LINEAR && dst_encoding == GL_LINEAR &&
+              glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+              glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (ok)
+        glBlitFramebuffer(0, 0, cache->params.w, cache->params.h,
+                          0, 0, output->params.w, output->params.h,
+                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    GLenum err = glGetError();
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, old_read);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, old_draw);
+    if (scissor)
+        glEnable(GL_SCISSOR_TEST);
+    return ok && err == GL_NO_ERROR && glGetError() == GL_NO_ERROR &&
+           !pl_gpu_is_failed(p->gpu);
+}
+
 static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
                            const struct pl_frame_mix *mix,
                            const struct pl_frame *native_target,
@@ -199,10 +243,8 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
             !pl_color_space_equal(&p->cb1_surface_color, &actual.color) ||
             !pl_color_repr_equal(&p->cb1_surface_repr, &actual.repr))
             return cb1_reject(p, "paused redraw geometry/signal changed; resume or seek to reconfigure");
-        pl_tex_blit(p->gpu, pl_tex_blit_params(.src=p->cb1_cache, .dst=output,
-                                             .sample_mode=PL_TEX_SAMPLE_NEAREST));
-        if (pl_gpu_is_failed(p->gpu))
-            return cb1_reject(p, "GPU lost during encoded redraw");
+        if (!cb1_blit_to_output(p, p->cb1_cache, output))
+            return cb1_reject(p, "exact framebuffer copy failed during encoded redraw");
         *target_params = p->cb1_receipt;
         return true;
     }
@@ -216,11 +258,16 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
                    output->params.format->component_depth[3], cache_fmt->name);
     if (!pl_tex_recreate(p->gpu, &p->cb1_cache, pl_tex_params(
             .w=output->params.w, .h=output->params.h, .format=cache_fmt,
-            .blit_src=true, .blit_dst=true)))
+            .blit_src=true, .blit_dst=true, .renderable=true)))
         return cb1_reject(p, "could not reserve same-format encoded redraw cache");
 
+    // Resolve directly into a renderable matching texture. The wrapped
+    // default framebuffer is only a presentation target, not a persistent
+    // render surface for the CB1 core's transactional output.
+    struct pl_frame resolved_target = actual;
+    resolved_target.planes[0].texture = p->cb1_cache;
     const struct mp_cb1_picture picture = {
-        .source=image, .target=&actual, .metadata=metadata->data,
+        .source=image, .target=&resolved_target, .metadata=metadata->data,
         .metadata_size=metadata->size, .pts=mpi->pts, .el_pts=paired ? el->pts : mpi->pts,
         .source_encoded=true, .el_matched=paired,
         .output=p->cb1_mode, .bits=actual.repr.bits.color_depth,
@@ -239,16 +286,16 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
          !pl_hdr_metadata_equal(&receipt.hdr, &actual.color.hdr))) {
         // No surface recreation or transfer change after resolution. Until
         // backend metadata binding is implemented, reject a mismatched receipt.
-        mp_cb1_presented(p->cb1, p->cb1_ticket, output, false);
+        mp_cb1_presented(p->cb1, p->cb1_ticket, p->cb1_cache, false);
         return cb1_reject(p, "prepared HDR metadata not accepted by this swapchain");
     }
-    pl_tex_blit(p->gpu, pl_tex_blit_params(.src=output, .dst=p->cb1_cache,
-                                         .sample_mode=PL_TEX_SAMPLE_NEAREST));
-    if (pl_gpu_is_failed(p->gpu)) {
-        mp_cb1_presented(p->cb1, p->cb1_ticket, output, false);
-        return cb1_reject(p, "GPU lost during encoded cache copy");
+    if (!cb1_blit_to_output(p, p->cb1_cache, output)) {
+        mp_cb1_presented(p->cb1, p->cb1_ticket, p->cb1_cache, false);
+        return cb1_reject(p, "exact framebuffer copy failed after CB1 resolve");
     }
-    p->cb1_pending_target = output;
+    // Core commits the exact resolved texture identity only after the
+    // duplicate accepted framebuffer is submitted.
+    p->cb1_pending_target = p->cb1_cache;
     p->cb1_pending = true;
     p->cb1_picture_id = frame->frame_id;
     p->cb1_flip = actual.planes[0].flipped;
@@ -260,4 +307,121 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
     };
     p->cb1_error = NULL;
     return true;
+}
+
+// The cache holds actual RGB codes from the committed output resolve. Read its
+// framebuffer directly rather than re-rendering from pl_queue. Normalized
+// 8-bit GLES readback is RGBA/UNSIGNED_BYTE; RGB8 cache's absent alpha is one.
+// For PQ10 use a true implementation-supported packed 10-bit readback and
+// round each code to an equivalent 16-bit UNORM sample (injective mapping).
+// Unsupported readback combinations reject; never silently read an 8-bit
+// approximation or invoke another color transform.
+static void cb1_route_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
+{
+    if (!args->scaled || !args->native_csp || !p->cb1_cached ||
+        p->cb1_pending || !p->cb1_cache || !p->cb1 ||
+        p->next_opts->cb1_reference != p->cb1_mode ||
+        !mp_cb1_runtime_supported(p->gpu)) {
+        MP_ERR(p, "CB1 window screenshot: no committed output cache available.\n");
+        return;
+    }
+    pl_tex tex = p->cb1_cache;
+    pl_fmt fmt = tex->params.format;
+    int w = tex->params.w, h = tex->params.h;
+    const int bits = fmt->component_depth[0];
+    bool hdr = p->cb1_mode == MP_CB1_HDR10;
+    if (fmt->type != PL_FMT_UNORM || fmt->num_components < 3 ||
+        fmt->component_depth[1] != bits || fmt->component_depth[2] != bits ||
+        (hdr ? bits != 10 || !args->high_bit_depth : bits != 8) ||
+        p->cb1_surface_repr.levels != PL_COLOR_LEVELS_FULL ||
+        p->cb1_receipt.color.transfer != (hdr ? PL_COLOR_TRC_PQ : PL_COLOR_TRC_GAMMA22)) {
+        // PNG's RGB path assumes full range. Do not reinterpret limited
+        // codes as full, nor lose PQ depth or replace the actual EOTF.
+        MP_ERR(p, "CB1 window screenshot: exact range, transfer or bit depth not supported by tagged PNG capture.\n");
+        return;
+    }
+    GLuint fbo = 0;
+    pl_opengl_unwrap(p->gpu, tex, NULL, NULL, &fbo);
+    if (!fbo) {
+        MP_ERR(p, "CB1 window screenshot: cached framebuffer unavailable.\n");
+        return;
+    }
+    int outfmt = hdr ? IMGFMT_RGBA64 : IMGFMT_RGB0;
+    struct mp_image *image = mp_image_alloc(outfmt, w, h);
+    if (!image)
+        return;
+    // Read into the allocated image (or packed 10-bit staging storage).
+    if (w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / sizeof(uint32_t) / (size_t)h) {
+        talloc_free(image);
+        return;
+    }
+    uint32_t *packed = hdr ? talloc_array(NULL, uint32_t, (size_t)w * h) : NULL;
+    if (hdr && !packed) {
+        talloc_free(image);
+        return;
+    }
+    GLint prev_fbo, prev_pbo, prev_align, prev_row, prev_skip_rows, prev_skip_pixels;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prev_pbo);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &prev_align);
+    glGetIntegerv(GL_PACK_ROW_LENGTH, &prev_row);
+    glGetIntegerv(GL_PACK_SKIP_ROWS, &prev_skip_rows);
+    glGetIntegerv(GL_PACK_SKIP_PIXELS, &prev_skip_pixels);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ROW_LENGTH, hdr ? w : image->stride[0] / 4);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    bool ok = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (hdr) {
+        GLint read_fmt = 0, read_type = 0;
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &read_fmt);
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &read_type);
+        ok = ok && read_fmt == GL_RGBA && read_type == GL_UNSIGNED_INT_2_10_10_10_REV;
+    }
+    if (ok)
+        glReadPixels(0, 0, w, h, GL_RGBA, hdr ? GL_UNSIGNED_INT_2_10_10_10_REV :
+                     GL_UNSIGNED_BYTE, hdr ? (void *)packed : image->planes[0]);
+    GLenum error = glGetError();
+    glPixelStorei(GL_PACK_SKIP_PIXELS, prev_skip_pixels);
+    glPixelStorei(GL_PACK_SKIP_ROWS, prev_skip_rows);
+    glPixelStorei(GL_PACK_ROW_LENGTH, prev_row);
+    glPixelStorei(GL_PACK_ALIGNMENT, prev_align);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, prev_pbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, prev_fbo);
+    ok = ok && error == GL_NO_ERROR && glGetError() == GL_NO_ERROR;
+    if (!ok) {
+        MP_ERR(p, "CB1 window screenshot: actual %d-bit framebuffer readback failed (GL %#x).\n",
+               bits, error);
+        talloc_free(packed);
+        talloc_free(image);
+        return;
+    }
+    if (hdr) {
+        for (int y = 0; y < h; y++) {
+            uint16_t *dst = (uint16_t *)(image->planes[0] + image->stride[0] * y);
+            const uint32_t *src = packed + (size_t)y * w;
+            for (int x = 0; x < w; x++) {
+                for (int c = 0; c < 3; c++)
+                    dst[4*x+c] = (((src[x] >> (10*c)) & 1023u) * 65535u + 511u) / 1023u;
+                dst[4*x+3] = 65535;
+            }
+        }
+    }
+    talloc_free(packed);
+    // GL readback rows are in framebuffer coordinate order; reuse the exact
+    // resolved target orientation, not the original decoder orientation.
+    if (p->cb1_flip)
+        mp_image_vflip(image);
+    image->params.color = p->cb1_receipt.color;
+    image->params.repr.sys = PL_COLOR_SYSTEM_RGB;
+    image->params.repr.levels = PL_COLOR_LEVELS_FULL;
+    image->params.repr.bits = (struct pl_bit_encoding){
+        .sample_depth = hdr ? 16 : 8, .color_depth = hdr ? 16 : 8,
+    };
+    image->params.p_w = image->params.p_h = 1;
+    args->res = image;
+    MP_VERBOSE(p, "CB1 window screenshot: exact committed %d-bit RGB cache, %dx%d, epoch=%" PRIu64 " picture=%" PRIu64 "\n",
+               bits, w, h, p->cb1_ticket.epoch, p->cb1_ticket.sequence);
 }

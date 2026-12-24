@@ -36,6 +36,8 @@
 #include "config.h"
 #if HAVE_CB1_ADAPTER
 #include "cb1/adapter.h"
+#include <libplacebo/opengl.h>
+#include <GLES3/gl3.h>
 #endif
 #include "common/common.h"
 #include "common/stats.h"
@@ -2475,6 +2477,19 @@ bool mppl_video_icc_auto_enabled(struct mppl_video *p)
     return opts->icc_opts && opts->icc_opts->profile_auto && !p->icc_path;
 }
 
+bool mppl_video_screenshot_exact(struct mppl_video *p)
+{
+#if HAVE_CB1_ADAPTER
+    update_options(p);
+    // Read the requested option as well as the last active mode so even
+    // before a frame has been drawn the capture cannot silently fall back.
+    return p->next_opts->cb1_reference != MP_CB1_OFF ||
+           p->cb1_mode != MP_CB1_OFF;
+#else
+    return false;
+#endif
+}
+
 void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
 {
     pl_options pars = p->pars;
@@ -2482,6 +2497,12 @@ void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
     pl_tex fbo = NULL;
     args->res = NULL;
 
+#if HAVE_CB1_ADAPTER
+    if (mppl_video_screenshot_exact(p)) {
+        cb1_route_screenshot(p, args);
+        return;
+    }
+#endif
     update_options(p);
     struct pl_render_params params = pars->params;
     params.info_callback = NULL;

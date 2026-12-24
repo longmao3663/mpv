@@ -343,10 +343,11 @@ static void add_osd(struct MPContext *mpctx, struct mp_image *image, int mode)
 }
 
 static struct mp_image *screenshot_get(struct MPContext *mpctx, int mode,
-                                       bool high_depth)
+                                       bool high_depth,
+                                       const struct image_writer_opts *fileopts)
 {
     struct mp_image *image = NULL;
-    const struct image_writer_opts *imgopts = mpctx->opts->screenshot_image_opts;
+    const struct image_writer_opts *imgopts = fileopts ? fileopts : mpctx->opts->screenshot_image_opts;
     if ((mode & MODE_SUBTITLES) && osd_get_render_subs_in_filter(mpctx->osd))
         mode &= ~MODE_SUBTITLES;
 
@@ -359,6 +360,13 @@ static struct mp_image *screenshot_get(struct MPContext *mpctx, int mode,
     bool scaled = mode & MODE_SCALED;
     bool subs = mode & MODE_SUBTITLES;
     bool osd = mode & MODE_OSD;
+    bool exact = vo_control(mpctx->video_out, VOCTRL_SCREENSHOT_EXACT, NULL) == VO_TRUE;
+    if (exact && (use_sw || !scaled || !fileopts ||
+                  fileopts->format != AV_CODEC_ID_PNG || !fileopts->tag_csp)) {
+        MP_ERR(mpctx->screenshot_ctx,
+               "CB1 screenshot requires window mode, color-tagged PNG, and no software fallback.\n");
+        return NULL;
+    }
     struct voctrl_screenshot ctrl = {
         .scaled = scaled,
         .subs = subs,
@@ -369,6 +377,8 @@ static struct mp_image *screenshot_get(struct MPContext *mpctx, int mode,
     if (!use_sw)
         vo_control(mpctx->video_out, VOCTRL_SCREENSHOT, &ctrl);
     image = ctrl.res;
+    if (exact && !image)
+        return NULL; // never replace a failed CB1 capture with native decoder pixels
 
     // VOCTRL_SCREENSHOT_WIN gets the complete rendered image so it's only
     // usable for scaled+sub+osd screenshots.
@@ -476,7 +486,7 @@ struct mp_image *convert_image(struct mp_image *image, int destfmt,
 static struct mp_image *screenshot_get_rgb(struct MPContext *mpctx, int mode,
                                            bool high_depth, enum mp_imgfmt format)
 {
-    struct mp_image *mpi = screenshot_get(mpctx, mode, high_depth);
+    struct mp_image *mpi = screenshot_get(mpctx, mode, high_depth, NULL);
     if (!mpi)
         return NULL;
     struct mp_image *res = convert_image(mpi, format, mpctx->global,
@@ -497,7 +507,7 @@ void cmd_screenshot_to_file(void *p)
     if (format)
         opts.format = format;
     bool high_depth = image_writer_high_depth(&opts);
-    struct mp_image *image = screenshot_get(mpctx, mode, high_depth);
+    struct mp_image *image = screenshot_get(mpctx, mode, high_depth, &opts);
     if (!image) {
         mp_cmd_msg(cmd, MSGL_ERR, "Taking screenshot failed.");
         cmd->success = false;
@@ -541,7 +551,7 @@ void cmd_screenshot(void *p)
     struct image_writer_opts *opts = mpctx->opts->screenshot_image_opts;
     bool high_depth = image_writer_high_depth(opts);
 
-    struct mp_image *image = screenshot_get(mpctx, mode, high_depth);
+    struct mp_image *image = screenshot_get(mpctx, mode, high_depth, opts);
 
     if (image) {
         char *filename = gen_fname(cmd, image_writer_file_ext(opts));

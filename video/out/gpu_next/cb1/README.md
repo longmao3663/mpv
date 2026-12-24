@@ -65,14 +65,17 @@ The option gates an explicit --cb1-reference=off|sdr|hdr10 native VO route, defa
    Pass actual original source encoding, association, accepted colour transfer,
    bit depth/range and explicit display profile. On unsupported target/source
    reject CB1, do not report success. TV-led must not be a Linux choice.
-3. On MP_CB1_PREPARED, consume the exact already-written target. No native tone
+3. On MP_CB1_PREPARED, consume the exact already-written matching RGB texture.
+   The CB1 core resolves to a persistent real texture (not the synthetic GL
+   framebuffer format), which is copied by nearest, equal-layout framebuffer
+   blit to the actual swapchain target. No native tone
    mapping, peak detection, ICC, interpolation or quantization afterward.
    mp_cb1_prepared_signal returns candidate container colour/HDR fields, not
    actual HDMI feedback. The real backend must negotiate PQ/BT.2020 and >=10bit
    before HDR resolve and program the correct signal, clearing it when switching
    back to SDR. An ordinary submission never implies a VSIF or TV-led.
-4. Bind the immutable host ticket, exact target and policy identity to this
-   frame. vo_gpu_next.c flip_page checks pl_swapchain_submit_frame; use the
+4. Bind the immutable host ticket, exact resolved texture and policy identity
+   to this frame. The matching framebuffer copy must succeed before submitting. vo_gpu_next.c flip_page checks pl_swapchain_submit_frame; use the
    accepted exact target/ticket when calling mp_cb1_presented, not the latest
    frame. This is host submission feedback, not proof of physical display.
    Retain display target through actual swapchain completion. Paused redraw must
@@ -115,3 +118,25 @@ submission/commit. A same-size 384x256 nonstandard FEL fixture rejects in
 RGB reconstruction; the CB1 shape constraints were not relaxed. These are
 host submission receipts, not bit-exact physical measurements. FEL fidelity,
 HDR output and sustained performance remain separate acceptance checks.
+
+## Exact window screenshots
+
+In explicitly active CB1 mode, only the color-tagged PNG window screenshot
+of a successful current submission is admitted. Read the persisted resolved
+texture framebuffer, not a second renderer pass or a source screenshot.
+GLES reads 8-bit RGB surface codes as RGBA/UNSIGNED_BYTE (unused alpha is
+discarded); orientation follows the committed target. PNG reports BT.709
+chromaticities and power-2.2 gamma for this SDR case. The PQ10 branch requires
+a true packed 10-bit implementation-supported RGBA readback, high-depth PNG,
+and expands each 10-bit code injectively to 16 bits. HDR physical output and
+this PQ readback branch require an actual negotiated HDR target; neither is
+qualified on the current SDR display. Reject unsupported/limited range,
+missing cache, changed or pending output, raw/non-window/untagged/lossy
+screenshots and software fallback. With CB1 off the original screenshot
+behavior is unchanged.
+
+Isolated X11/GLES real IPC screenshot tests: P8.1/P8.4 and UHD MEL/FEL
+produced nonconstant RGB PNGs; repeated screenshots during pause were
+byte-identical and source-video screenshot requests explicitly failed.
+The supplied P5 public test RPU has a degenerate black reshaping curve:
+black is expected for that fixture and is not evidence of display failure.

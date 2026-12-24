@@ -111,6 +111,7 @@ enum mp_voctrl {
     // A normal screenshot - VOs can react to this if vo_get_current_frame() is
     // not sufficient.
     VOCTRL_SCREENSHOT,                  // struct voctrl_screenshot*
+    VOCTRL_SCREENSHOT_EXACT,            // query: refuse software/source fallback
     VOCTRL_GET_HDR210_DIVIDER_X,        // int*
     VOCTRL_SET_HDR210_DIVIDER_X,        // int*
     VOCTRL_GET_HDR210_OUTPUT,           // struct vo_hdr210_output*

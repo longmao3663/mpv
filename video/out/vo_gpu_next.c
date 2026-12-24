@@ -257,6 +257,9 @@ static int control(struct vo *vo, uint32_t request, void *data)
         mppl_video_perfdata(p->renderer, data);
         return true;
 
+    case VOCTRL_SCREENSHOT_EXACT:
+        return mppl_video_screenshot_exact(p->renderer) ? VO_TRUE : VO_FALSE;
+
     case VOCTRL_SCREENSHOT:
         mppl_video_screenshot(p->renderer, data);
         return true;
