@@ -2,6 +2,9 @@
 #include <stdbool.h>
 
 #include "video/filter/hdr210_dovi.h"
+#include "video/mp_image.h"
+#include "video/img_format.h"
+#include "ta/ta_talloc.h"
 
 int main(void)
 {
@@ -27,5 +30,25 @@ int main(void)
     assert(hdr210_dovi_native_required(0, false, false, true));
     assert(hdr210_dovi_native_required(0, true, true, true));
     assert(hdr210_dovi_native_required(5, true, false, true));
+
+    // Hardware downloads, filters and other attribute-preserving copies
+    // must retain provenance independently of RPU and per-AU EL flags.
+    struct mp_image *src = mp_image_alloc(IMGFMT_420P10, 32, 32);
+    struct mp_image *dst = mp_image_alloc(IMGFMT_420P10, 32, 32);
+    assert(src && dst);
+    src->dovi_layered = true;
+    src->dolby_vision_profile = 0;
+    src->dovi_el_expected = false;
+    mp_image_copy_attributes(dst, src);
+    assert(dst->dovi_layered && !dst->dolby_vision_profile && !dst->dovi_el_expected);
+    struct mp_image *ref = mp_image_new_ref(dst);
+    assert(ref && ref->dovi_layered);
+    talloc_free(ref);
+    // Destination reuse for a different ordinary source clears old ownership.
+    src->dovi_layered = false;
+    mp_image_copy_attributes(dst, src);
+    assert(!dst->dovi_layered);
+    talloc_free(dst);
+    talloc_free(src);
     return 0;
 }

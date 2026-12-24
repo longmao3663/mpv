@@ -1616,8 +1616,12 @@ void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
     p->display_ref_luma = display_ref_luma;
 
     if (p->hdr210_vo) {
-        bool compare = frame->current && frame->current->hdr210_generation;
-        struct mp_image *hdr210 = frame->current;
+        // The BL of a real independent-layer DV group remains owned by the
+        // native path even when RPU/EL is missing, or an external caller left
+        // a previous file's HDR210 signal mode enabled.
+        bool layered = frame->current && frame->current->dovi_layered;
+        bool compare = !layered && frame->current && frame->current->hdr210_generation;
+        struct mp_image *hdr210 = layered ? NULL : frame->current;
         if (compare)
             hdr210 = hdr210->hdr210_compare;
         if (hdr210 && !hdr210->hdr210_presentation)
@@ -1625,7 +1629,7 @@ void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
         if (!hdr210_backend_supported(p))
             hdr210 = NULL;
         int signal = p->next_opts->hdr210_signal;
-        bool managed = signal != HDR210_SIGNAL_LEGACY && frame->current &&
+        bool managed = !layered && signal != HDR210_SIGNAL_LEGACY && frame->current &&
                        (!hdr210 || hdr210->hdr210_presentation == MP_HDR210_PRESENT_DISPLAY);
         bool wide_sdr = managed && hdr210 && signal == HDR210_SIGNAL_SDR &&
                         pl_color_primaries_is_wide_gamut(hdr210->params.color.primaries);

@@ -118,7 +118,9 @@ test('timer', timer)
 format = executable('format', files('format.c'), include_directories: incdir, link_with: test_utils)
 test('format', format)
 
-hdr210_dovi = executable('hdr210-dovi', 'hdr210_dovi.c', include_directories: incdir)
+hdr210_dovi = executable('hdr210-dovi', 'hdr210_dovi.c', include_directories: incdir,
+                         dependencies: [libavutil, libavcodec, libplacebo],
+                         link_with: [img_utils, test_utils])
 test('hdr210-dovi', hdr210_dovi)
 
 dovi_pair_identity = executable('dovi-pair-identity', 'dovi_pair_identity.c',
