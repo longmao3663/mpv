@@ -62,6 +62,11 @@ The option gates an explicit --cb1-reference=off|sdr|hdr10 native VO route, defa
 2. At mppl_video_render_frame, after single-frame selection, target acceptance,
    and confirmation no HDR210-managed, compared or already mapped picture:
    execute the explicitly selected CB1 route INSTEAD OF pl_render_image_mix.
+   The queue can return multiple mapped neighbors even with no interpolation,
+   particularly after a paused seek. Require exactly one mapping whose
+   original VO frame ID, decoder PTS and split AU identity match the current
+   frame. Never use queue ordering or interpolation weights. Reject absent or
+   ambiguous matches or actually interpolated output.
    Pass actual original source encoding, association, accepted colour transfer,
    bit depth/range and explicit display profile. On unsupported target/source
    reject CB1, do not report success. TV-led must not be a Linux choice.
@@ -140,3 +145,9 @@ produced nonconstant RGB PNGs; repeated screenshots during pause were
 byte-identical and source-video screenshot requests explicitly failed.
 The supplied P5 public test RPU has a degenerate black reshaping curve:
 black is expected for that fixture and is not evidence of display failure.
+
+Paused exact seek regression on synthetic UHD MEL and FEL: initial epoch 1
+and seek to 0.083333 s produced a unique match among two mapped neighbors,
+then epoch 2 submission with unchanged correct MEL/FEL reconstruction
+classification. New-epoch nonconstant screenshots differ from pre-seek
+screenshots; repeated paused captures of each epoch remain byte-identical.

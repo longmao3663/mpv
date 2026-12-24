@@ -430,6 +430,21 @@ const struct m_sub_options gl_next_conf = {
     .change_flags = UPDATE_VIDEO,
 };
 
+struct frame_priv {
+    struct mppl_video *p;
+#if HAVE_CB1_ADAPTER
+    uint64_t vo_frame_id; // exact original VO identity at queue insertion
+#endif
+    struct overlay_state subs;
+    uint64_t osd_sync;
+    struct ra_hwdec *hwdec;
+    struct hwdec_slot *hwdec_slot;
+    // Optional Dolby Vision FEL.
+    struct ra_hwdec *el_hwdec;
+    pl_tex el_tex[4];
+    struct pl_frame el_frame;
+};
+
 #if HAVE_CB1_ADAPTER
 #include "cb1/route.inc"
 #endif
@@ -759,17 +774,7 @@ static void update_overlays(struct mppl_video *p, struct mp_osd_res res,
     talloc_free(subs);
 }
 
-struct frame_priv {
-    struct mppl_video *p;
-    struct overlay_state subs;
-    uint64_t osd_sync;
-    struct ra_hwdec *hwdec;
-    struct hwdec_slot *hwdec_slot;
-    // Optional Dolby Vision FEL.
-    struct ra_hwdec *el_hwdec;
-    pl_tex el_tex[4];
-    struct pl_frame el_frame;
-};
+
 
 static int plane_data_from_imgfmt(struct pl_plane_data out_data[4],
                                   struct pl_bit_encoding *out_bits,
@@ -1720,6 +1725,9 @@ void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
         struct frame_priv *fp = talloc_zero(mpi, struct frame_priv);
         mpi->priv = fp;
         fp->p = p;
+#if HAVE_CB1_ADAPTER
+        fp->vo_frame_id = id;
+#endif
 
         // Un-round the PTS relative to the last pushed frame, which may be
         // more than one frame back. If that fails, keep the offset of that

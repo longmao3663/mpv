@@ -4,6 +4,8 @@
  */
 static bool cb1_reject(struct mppl_video *p, const char *reason)
 {
+    // An explicit error frame cannot advertise an earlier committed image.
+    p->cb1_cached = false;
     if (p->cb1_error != reason)
         MP_ERR(p, "Requested CB1 Reference unavailable: %s (not native/MADVR)\n", reason);
     p->cb1_error = reason;
@@ -180,18 +182,41 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
     if (p->cb1_pending)
         return cb1_reject(p, "previous CB1 candidate was not submitted");
     if (p->want_seek_reset) {
+        p->cb1_cached = false;
         MP_VERBOSE(p, "CB1 Reference waiting for first decoded frame after seek/EOF\n");
         return false;
     }
-    if (interpolate || mix->num_frames != 1 || params->num_hooks ||
+    if (interpolate || params->num_hooks ||
         native_target->num_overlays || native_target->lut || native_target->icc ||
         native_target->profile.len)
         return cb1_reject(p, "single frame without interpolation, OSD, shader or ICC/LUT required");
-    const struct pl_frame *image = mix->frames[0];
+    // A non-interpolated/still frame can coexist with neighboring mapped
+    // frames after seek. Select only the exact original current VO ID,
+    // decoder PTS and split AU identity. Never use a neighbor or mix weights.
+    const struct pl_frame *image = NULL;
+    const struct mp_image *current = frame->current;
+    if (!current || !frame->frame_id)
+        return cb1_reject(p, "current original VO identity unavailable");
+    for (int i = 0; i < mix->num_frames; i++) {
+        const struct pl_frame *candidate = mix->frames[i];
+        const struct mp_image *m = candidate ? candidate->user_data : NULL;
+        const struct frame_priv *fp = m ? m->priv : NULL;
+        if (!fp || fp->p != p || fp->vo_frame_id != frame->frame_id ||
+            m->pts != current->pts || m->dovi_split_au != current->dovi_split_au ||
+            m->dovi_au_id != current->dovi_au_id ||
+            (m->dovi_split_au && !m->dovi_au_id))
+            continue;
+        if (image)
+            return cb1_reject(p, "ambiguous exact current frame in render queue");
+        image = candidate;
+    }
+    if (!image)
+        return cb1_reject(p, "exact current frame not mapped after queue update");
+    if (mix->num_frames > 1)
+        MP_VERBOSE(p, "CB1 selected exact VO frame=%" PRIu64 " PTS=%.6f from %d mapped frames (no interpolation)\n",
+                   frame->frame_id, current->pts, mix->num_frames);
     struct mp_image *mpi = image->user_data;
-    if (!mpi || !frame->current || mpi->pts != frame->current->pts ||
-        mpi->dovi_au_id != frame->current->dovi_au_id ||
-        mpi->params.no_dovi || mpi->hdr210_generation || mpi->hdr210_compare ||
+    if (mpi->params.no_dovi || mpi->hdr210_generation || mpi->hdr210_compare ||
         mpi->hdr210_pq_encoded || mpi->hdr210_finalstep ||
         mpi->dovi_pair_corrupt)
         return cb1_reject(p, "current original Dolby Vision decoder frame required");
