@@ -4,6 +4,8 @@
 #include "video/filter/hdr210_dovi.h"
 #include "video/mp_image.h"
 #include "video/img_format.h"
+#include "video/fmt-conversion.h"
+#include <libavutil/pixfmt.h>
 #include "ta/ta_talloc.h"
 
 int main(void)
@@ -33,8 +35,10 @@ int main(void)
 
     // Hardware downloads, filters and other attribute-preserving copies
     // must retain provenance independently of RPU and per-AU EL flags.
-    struct mp_image *src = mp_image_alloc(IMGFMT_420P10, 32, 32);
-    struct mp_image *dst = mp_image_alloc(IMGFMT_420P10, 32, 32);
+    int fmt = pixfmt2imgfmt(AV_PIX_FMT_YUV420P10LE);
+    assert(fmt);
+    struct mp_image *src = mp_image_alloc(fmt, 32, 32);
+    struct mp_image *dst = mp_image_alloc(fmt, 32, 32);
     assert(src && dst);
     src->dovi_layered = true;
     src->dolby_vision_profile = 0;
