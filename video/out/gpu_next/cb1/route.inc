@@ -76,9 +76,14 @@ static void cb1_route_submitted(struct mppl_video *p, bool accepted)
     p->cb1_cached = mp_cb1_presented(p->cb1, p->cb1_ticket,
                                      p->cb1_pending_target, accepted);
     if (p->cb1_cached) {
-        MP_VERBOSE(p, "CB1 Reference %s submitted epoch=%" PRIu64 " picture=%" PRIu64 "\n",
+        const struct mp_cb1_render_receipt *r = &p->cb1_render_receipt;
+        MP_VERBOSE(p, "CB1 Reference %s submitted epoch=%" PRIu64 " picture=%" PRIu64
+                      " layer=%s el-associated=%d fel-reconstructed=%d"
+                      " BL=%dx%d EL=%dx%d metadata-bytes=%zu\n",
                    p->cb1_mode == MP_CB1_HDR10 ? "HDR10" : "SDR",
-                   p->cb1_ticket.epoch, p->cb1_ticket.sequence);
+                   p->cb1_ticket.epoch, p->cb1_ticket.sequence,
+                   mp_cb1_layer_name(r->layer), r->el_associated, r->fel_reconstructed,
+                   r->bl_w, r->bl_h, r->el_w, r->el_h, r->metadata_size);
     } else {
         cb1_reject(p, "resolved candidate was not accepted by swapchain/commit");
     }
@@ -130,8 +135,10 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
         return cb1_reject(p, "matched native GLES adapter not available");
     if (p->cb1_pending)
         return cb1_reject(p, "previous CB1 candidate was not submitted");
-    if (p->want_seek_reset)
-        return cb1_reject(p, "waiting for the first decoded frame after seek");
+    if (p->want_seek_reset) {
+        MP_VERBOSE(p, "CB1 Reference waiting for first decoded frame after seek/EOF\n");
+        return false;
+    }
     if (interpolate || mix->num_frames != 1 || params->num_hooks ||
         native_target->num_overlays || native_target->lut || native_target->icc ||
         native_target->profile.len)
@@ -225,10 +232,9 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
     // completes. Acquire/release-managed hardware images are not admitted.
     enum mp_cb1_result status = mp_cb1_prepare(p->cb1, &picture, &p->cb1_ticket);
     if (status != MP_CB1_PREPARED)
-        return cb1_reject(p, status == MP_CB1_GPU_LOST ? "CB1 GPU lost" :
-                           "CB1 rejected input, target, policy or actual render");
+        return cb1_reject(p, mp_cb1_result_reason(status));
     struct pl_color_space receipt;
-    if (!mp_cb1_prepared_signal(p->cb1, &receipt) ||
+    if (!mp_cb1_prepared_signal(p->cb1, &receipt, &p->cb1_render_receipt) ||
         (p->cb1_mode == MP_CB1_HDR10 &&
          !pl_hdr_metadata_equal(&receipt.hdr, &actual.color.hdr))) {
         // No surface recreation or transfer change after resolution. Until

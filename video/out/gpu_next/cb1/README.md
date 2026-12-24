@@ -44,8 +44,9 @@ The option gates an explicit --cb1-reference=off|sdr|hdr10 native VO route, defa
   CB1 contains direct GL/GLES texture/retirement operations; a pl_gpu constructor
   alone cannot authorize the Vulkan path. No separate context/texture import.
 * Real aligned FFmpeg AVDOVIMetadata side data required. P5/MEL do not require an
-  FEL residual; signaled FEL requires verified association and a successful
-  fel_reconstructed receipt. CB1 validates metadata and implements the actual
+  FEL residual; MEL is recognized by the validated identity-NLQ predicate, independent of
+  the residual-enabled header; actual FEL requires verified association and
+  a successful fel_reconstructed receipt. MEL must not reconstruct residual. CB1 validates metadata and implements the actual
   mapping; no copied/simulated algorithm.
 
 ## Implemented experimental render/submit seam (runtime qualification pending)
@@ -106,6 +107,11 @@ or fake color-space hint after rendering.
 Original CB1 host admission/epoch/commit tests pass. Adapter source plus actual
 GPU-next render, GL context and native submit source files were syntax-checked
 against installed 7.420 CB1 and FFmpeg 9.1 CB1 headers including both FFmpeg ABI
-markers. Full link + real GPU rendered picture/metadata/commit, FEL pixel
-verification, HDR output and performance remain pending. Do not claim Reference
-playback or physical HDR based only on host tests or syntax-check.
+markers. Matched SDK full link and 44/44 mpv tests passed. Real isolated X11/GLES SDR
+submission receipts support single-layer P5/P8.1/P8.4, identity-NLQ MEL, and a
+synthetic UHD 3840x2160 BL plus 1920x1080 EL FEL fixture. Logs include layer kind,
+association status, actual reconstruction result and dimensions after successful
+submission/commit. A same-size 384x256 nonstandard FEL fixture rejects in
+RGB reconstruction; the CB1 shape constraints were not relaxed. These are
+host submission receipts, not bit-exact physical measurements. FEL fidelity,
+HDR output and sustained performance remain separate acceptance checks.

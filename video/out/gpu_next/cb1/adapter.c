@@ -25,6 +25,7 @@ struct mp_cb1 {
     struct cb1_host guard;
     struct dvbridge_identity identity;
     pl_tex prepared_target; // non-owning; exact target only
+    struct mp_cb1_render_receipt receipt;
     bool failed;
 };
 
@@ -113,6 +114,35 @@ static bool full_source(const struct pl_frame *f, int *w, int *h)
             (f->crop.x1 == 0 && f->crop.y1 == 0));
 }
 
+const char *mp_cb1_result_reason(enum mp_cb1_result result)
+{
+    switch (result) {
+    case MP_CB1_UNAVAILABLE: return "CB1 context or candidate unavailable";
+    case MP_CB1_GPU_LOST: return "CB1 GPU lost";
+    case MP_CB1_SOURCE_REJECTED: return "CB1 source geometry, encoding or texture rejected";
+    case MP_CB1_METADATA_REJECTED: return "CB1 original RPU metadata rejected";
+    case MP_CB1_FEL_REJECTED: return "CB1 requires valid exact FEL association";
+    case MP_CB1_TARGET_REJECTED: return "CB1 actual target encoding/range or bit depth rejected";
+    case MP_CB1_POLICY_REJECTED: return "CB1 display profile or policy rejected";
+    case MP_CB1_HOST_REJECTED: return "CB1 host admission rejected";
+    case MP_CB1_RGB_FAILED: return "CB1 RGB reconstruction failed";
+    case MP_CB1_RESOLVE_FAILED: return "CB1 output policy resolve failed";
+    case MP_CB1_RECEIPT_REJECTED: return "CB1 exact resolved output receipt mismatch";
+    case MP_CB1_PREPARED: return "CB1 prepared";
+    }
+    return "CB1 unknown failure";
+}
+
+const char *mp_cb1_layer_name(enum mp_cb1_layer layer)
+{
+    switch (layer) {
+    case MP_CB1_SINGLE: return "single";
+    case MP_CB1_MEL: return "MEL";
+    case MP_CB1_FEL: return "FEL";
+    }
+    return "unknown";
+}
+
 enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture *p,
                                  struct cb1_host_ticket *ticket)
 {
@@ -128,10 +158,11 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
         p->source->repr.sys != PL_COLOR_SYSTEM_DOLBYVISION ||
         p->source->color.transfer != PL_COLOR_TRC_PQ ||
         !p->source->repr.dovi ||
-        !p->metadata || !dvbridge_metadata_bounds(p->metadata, p->metadata_size) ||
         !isfinite(p->pts) || !isfinite(p->el_pts) ||
         !p->revision || !isfinite(p->peak_nits) || !isfinite(p->black_nits))
-        return MP_CB1_REJECTED;
+        return MP_CB1_SOURCE_REJECTED;
+    if (!p->metadata || !dvbridge_metadata_bounds(p->metadata, p->metadata_size))
+        return MP_CB1_METADATA_REJECTED;
 
     const struct pl_frame *source = p->source;
     // Copy the descriptor, not pixels; the host must hold every imported plane
@@ -139,15 +170,30 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
     struct pl_frame admitted = *source;
     struct pl_frame admitted_el;
     admitted.crop = (pl_rect2df){0, 0, w, h};
-    const AVDOVIRpuDataHeader *header = av_dovi_get_header((const AVDOVIMetadata *)p->metadata);
-    bool fel = !header->disable_residual_flag;
+    const AVDOVIMetadata *metadata = p->metadata;
+    const AVDOVIRpuDataHeader *header = av_dovi_get_header(metadata);
+    if (header->disable_residual_flag != 0 && header->disable_residual_flag != 1)
+        return MP_CB1_METADATA_REJECTED;
+    // Residual-enabled header alone does not imply FEL. MEL uses identity
+    // NLQ and requires no residual reconstruction. Use CB1's exact validated
+    // metadata predicate, then independently check its mapped NLQ result.
+    bool mel = dvbridge_dv_is_mel(metadata);
+    bool fel = !header->disable_residual_flag && !mel;
+    const bool associated = p->el_matched && source->enhancement_layer;
+    int ew = 0, eh = 0;
+    if (associated) {
+        const struct pl_frame *el = source->enhancement_layer;
+        if (el->num_planes > 0 && el->planes[0].texture) {
+            ew = el->planes[0].texture->params.w;
+            eh = el->planes[0].texture->params.h;
+        }
+        if (fel && !full_source(el, &ew, &eh))
+            return MP_CB1_FEL_REJECTED;
+    }
     if (fel && (!p->el_matched || !source->enhancement_layer ||
                 p->pts != p->el_pts))
-        return MP_CB1_REJECTED;
+        return MP_CB1_FEL_REJECTED;
     if (fel) {
-        int ew, eh;
-        if (!full_source(source->enhancement_layer, &ew, &eh))
-            return MP_CB1_REJECTED;
         // mpv leaves EL crop all-zero (the libplacebo full-raster sentinel).
         // Normalize the descriptor explicitly for CB1; do not mutate the queue.
         admitted_el = *source->enhancement_layer;
@@ -159,34 +205,35 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
     pl_tex dst = p->target->planes[0].texture;
     for (int n = 0; n < admitted.num_planes; n++)
         if (!admitted.planes[n].texture || admitted.planes[n].texture == dst)
-            return MP_CB1_REJECTED;
+            return MP_CB1_SOURCE_REJECTED;
     if (admitted.enhancement_layer)
         for (int n = 0; n < admitted.enhancement_layer->num_planes; n++)
             if (!admitted.enhancement_layer->planes[n].texture ||
                 admitted.enhancement_layer->planes[n].texture == dst)
-                return MP_CB1_REJECTED;
+                return MP_CB1_FEL_REJECTED;
     struct dvbridge_color checked;
-    if (!dvbridge_map_color(&checked, p->metadata, p->metadata_size, fel))
-        return MP_CB1_REJECTED;
+    if (!dvbridge_map_color(&checked, p->metadata, p->metadata_size, fel) ||
+        checked.dovi.nlq_active != fel)
+        return MP_CB1_METADATA_REJECTED;
 
     if (p->target->repr.sys != PL_COLOR_SYSTEM_RGB ||
         p->target->repr.levels != (p->limited ? PL_COLOR_LEVELS_LIMITED : PL_COLOR_LEVELS_FULL))
-        return MP_CB1_REJECTED;
+        return MP_CB1_TARGET_REJECTED;
     switch (p->output) {
     case MP_CB1_HDR10:
         if (p->bits < 10 || p->bits > 16 ||
             p->target->color.primaries != PL_COLOR_PRIM_BT_2020 ||
             p->target->color.transfer != PL_COLOR_TRC_PQ)
-            return MP_CB1_REJECTED;
+            return MP_CB1_TARGET_REJECTED;
         policy.mode = DVBRIDGE_MODE_HDR10_EXPERT;
         if (p->panel != MP_CB1_PANEL_OLED && p->panel != MP_CB1_PANEL_LCD)
-            return MP_CB1_REJECTED;
+            return MP_CB1_POLICY_REJECTED;
         enum dvbridge_gamut gamut = p->gamut == MP_CB1_GAMUT_BT709 ? DVBRIDGE_GAMUT_BT709 :
                                     p->gamut == MP_CB1_GAMUT_P3_D65 ? DVBRIDGE_GAMUT_P3_D65 :
                                     p->gamut == MP_CB1_GAMUT_BT2020 ? DVBRIDGE_GAMUT_BT2020 :
                                     DVBRIDGE_GAMUT_UNSET;
         if (!gamut)
-            return MP_CB1_REJECTED;
+            return MP_CB1_POLICY_REJECTED;
         policy.tv = (struct dvbridge_tv_profile){p->peak_nits,
             p->panel == MP_CB1_PANEL_OLED ? DVBRIDGE_PANEL_OLED : DVBRIDGE_PANEL_LCD, gamut};
         policy.expert_black_nits = p->black_nits;
@@ -198,20 +245,20 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
         if (p->bits < 8 || p->bits > 16 ||
             p->target->color.primaries != PL_COLOR_PRIM_BT_709 ||
             p->target->color.transfer != PL_COLOR_TRC_GAMMA22)
-            return MP_CB1_REJECTED;
+            return MP_CB1_TARGET_REJECTED;
         policy.mode = DVBRIDGE_MODE_SDR;
         policy.sdr = (struct dvbridge_sdr_profile){.preset=DVBRIDGE_SDR_CUSTOM,
             .peak_nits=p->peak_nits, .gamma=2.2, .black_nits=p->black_nits,
             .gamut=DVBRIDGE_GAMUT_BT709};
         break;
     default:
-        return MP_CB1_REJECTED;
+        return MP_CB1_POLICY_REJECTED;
     }
     if (dvbridge_policy_validate(&policy) != DVBRIDGE_POLICY_VALID ||
         !dvbridge_renderer_supports_mode(s->renderer, policy.mode))
-        return MP_CB1_REJECTED;
+        return MP_CB1_POLICY_REJECTED;
     const struct cb1_host_frame frame = {
-        .source=fel ? CB1_HOST_DV_FEL : source->enhancement_layer ? CB1_HOST_DV_MEL : CB1_HOST_DV_SINGLE,
+        .source=fel ? CB1_HOST_DV_FEL : mel ? CB1_HOST_DV_MEL : CB1_HOST_DV_SINGLE,
         .encoding=CB1_HOST_SOURCE_ENCODED, .valid_rpu=true,
         .matched_el=fel && p->el_matched,
     };
@@ -221,7 +268,7 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
                                                                     DVBRIDGE_MODE_MASTER_REFERENCE),
     };
     if (cb1_host_prepare(&s->guard, CB1_HOST_REFERENCE, &frame, &caps, ticket) != CB1_HOST_OK)
-        return MP_CB1_REJECTED;
+        return MP_CB1_HOST_REJECTED;
     s->identity = (struct dvbridge_identity){ticket->epoch, ticket->sequence, p->revision};
     struct dvbridge_geometry geometry = {
         .source_width=w, .source_height=h, .width=tw, .height=th,
@@ -230,15 +277,15 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
     const double el_pts = fel ? p->el_pts : p->pts;
     const pl_tex tex = p->target->planes[0].texture;
     const bool flip = p->target->planes[0].flipped;
-    bool ok;
+    bool rgb_ok, resolve_ok;
     if (p->output == MP_CB1_HDR10) {
-        ok = dvbridge_render_hdr10_policy_rgb(s->renderer, &policy, &s->identity,
-                 &admitted, p->metadata, p->metadata_size, p->pts, el_pts, geometry) &&
-             dvbridge_render_hdr10_policy_resolve(s->renderer, tex, flip, p->limited, p->bits);
+        rgb_ok = dvbridge_render_hdr10_policy_rgb(s->renderer, &policy, &s->identity,
+                 &admitted, p->metadata, p->metadata_size, p->pts, el_pts, geometry);
+        resolve_ok = rgb_ok && dvbridge_render_hdr10_policy_resolve(s->renderer, tex, flip, p->limited, p->bits);
     } else {
-        ok = dvbridge_render_sdr_policy_rgb(s->renderer, &policy, &s->identity,
-                 &admitted, p->metadata, p->metadata_size, p->pts, el_pts, geometry) &&
-             dvbridge_render_sdr_policy_resolve(s->renderer, tex, flip, p->limited, p->bits);
+        rgb_ok = dvbridge_render_sdr_policy_rgb(s->renderer, &policy, &s->identity,
+                 &admitted, p->metadata, p->metadata_size, p->pts, el_pts, geometry);
+        resolve_ok = rgb_ok && dvbridge_render_sdr_policy_resolve(s->renderer, tex, flip, p->limited, p->bits);
     }
     // Deliberately synchronous conservative import retirement; no fabricated
     // reusable Vulkan/GL fences and no async texture reuse. A lost device must
@@ -251,20 +298,28 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
     }
     const struct dvbridge_hdr10_policy_output *out =
         dvbridge_render_policy_output(s->renderer);
-    if (!ok || !out || !out->resolved || out->final_target != tex ||
+    if (!rgb_ok || !resolve_ok || !out || !out->resolved || out->final_target != tex ||
         !dvbridge_identity_equal(&out->identity, &s->identity) ||
         out->container.primaries != p->target->color.primaries ||
         out->container.transfer != p->target->color.transfer ||
-        (fel && !out->fel_reconstructed)) {
+        out->fel_reconstructed != fel) {
         dvbridge_render_policy_cancel(s->renderer);
         cb1_host_finish(&s->guard, *ticket, false);
-        return MP_CB1_REJECTED;
+        return !rgb_ok ? MP_CB1_RGB_FAILED :
+               !resolve_ok ? MP_CB1_RESOLVE_FAILED : MP_CB1_RECEIPT_REJECTED;
     }
+    s->receipt = (struct mp_cb1_render_receipt){
+        .layer=fel ? MP_CB1_FEL : mel ? MP_CB1_MEL : MP_CB1_SINGLE,
+        .el_associated=associated, .fel_reconstructed=out->fel_reconstructed,
+        .bl_w=w, .bl_h=h, .el_w=ew, .el_h=eh,
+        .metadata_size=p->metadata_size,
+    };
     s->prepared_target = tex;
     return MP_CB1_PREPARED;
 }
 
-bool mp_cb1_prepared_signal(const struct mp_cb1 *s, struct pl_color_space *color)
+bool mp_cb1_prepared_signal(const struct mp_cb1 *s, struct pl_color_space *color,
+                            struct mp_cb1_render_receipt *receipt)
 {
     if (!s || !s->prepared_target || !color)
         return false;
@@ -274,6 +329,8 @@ bool mp_cb1_prepared_signal(const struct mp_cb1 *s, struct pl_color_space *color
         !dvbridge_identity_equal(&out->identity, &s->identity))
         return false;
     *color = out->container;
+    if (receipt)
+        *receipt = s->receipt;
     // This value is the prepared RGB container, not physical output feedback.
     return true;
 }

@@ -10,8 +10,21 @@ struct mp_cb1;
 enum mp_cb1_panel { MP_CB1_PANEL_UNSET, MP_CB1_PANEL_OLED, MP_CB1_PANEL_LCD };
 enum mp_cb1_gamut { MP_CB1_GAMUT_UNSET, MP_CB1_GAMUT_BT709, MP_CB1_GAMUT_P3_D65, MP_CB1_GAMUT_BT2020 };
 enum mp_cb1_output { MP_CB1_OFF, MP_CB1_SDR, MP_CB1_HDR10 };
-enum mp_cb1_result { MP_CB1_UNAVAILABLE, MP_CB1_PREPARED,
-                    MP_CB1_REJECTED, MP_CB1_GPU_LOST };
+enum mp_cb1_result {
+    MP_CB1_UNAVAILABLE, MP_CB1_PREPARED, MP_CB1_GPU_LOST,
+    MP_CB1_SOURCE_REJECTED, MP_CB1_METADATA_REJECTED, MP_CB1_FEL_REJECTED,
+    MP_CB1_TARGET_REJECTED, MP_CB1_POLICY_REJECTED, MP_CB1_HOST_REJECTED,
+    MP_CB1_RGB_FAILED, MP_CB1_RESOLVE_FAILED, MP_CB1_RECEIPT_REJECTED,
+};
+enum mp_cb1_layer { MP_CB1_SINGLE, MP_CB1_MEL, MP_CB1_FEL };
+struct mp_cb1_render_receipt {
+    enum mp_cb1_layer layer;
+    bool el_associated, fel_reconstructed;
+    int bl_w, bl_h, el_w, el_h;
+    size_t metadata_size;
+};
+const char *mp_cb1_result_reason(enum mp_cb1_result result);
+const char *mp_cb1_layer_name(enum mp_cb1_layer layer);
 
 struct mp_cb1_picture {
     const struct pl_frame *source, *target; // original planes, actual swapchain target
@@ -34,7 +47,8 @@ bool mp_cb1_stack_abi_supported(void);
 // Runtime FFmpeg provider is checked by the explicit CB1 ABI marker.
 bool mp_cb1_runtime_supported(pl_gpu gpu);
 struct mp_cb1 *mp_cb1_create(pl_gpu gpu, enum mp_cb1_output output);
-bool mp_cb1_prepared_signal(const struct mp_cb1 *, struct pl_color_space *color);
+bool mp_cb1_prepared_signal(const struct mp_cb1 *, struct pl_color_space *color,
+                            struct mp_cb1_render_receipt *receipt);
 enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *, const struct mp_cb1_picture *,
                                  struct cb1_host_ticket *ticket);
 bool mp_cb1_presented(struct mp_cb1 *, struct cb1_host_ticket, pl_tex target,

@@ -177,6 +177,7 @@ struct mppl_video {
     uint64_t cb1_revision, cb1_picture_id;
     pl_tex cb1_cache, cb1_pending_target;
     struct cb1_host_ticket cb1_ticket;
+    struct mp_cb1_render_receipt cb1_render_receipt;
     struct mp_image_params cb1_receipt;
     struct pl_color_space cb1_surface_color;
     struct pl_color_repr cb1_surface_repr;
