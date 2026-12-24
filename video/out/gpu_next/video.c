@@ -309,6 +309,7 @@ struct gl_next_opts {
     bool cb1_assume_gamma22;
 #endif
     bool hdr210_send_metadata;
+    bool hdr210_show_labels;
     float hdr210_target_gamma, hdr210_calibration_gamma;
     char **raw_opts;
 };
@@ -393,6 +394,7 @@ const struct m_sub_options gl_next_conf = {
                                      {"sdr", HDR210_SIGNAL_SDR}, {"hdr10", HDR210_SIGNAL_HDR10},
                                      {"passthrough", HDR210_SIGNAL_PASSTHROUGH})},
         {"hdr210-send-metadata", OPT_BOOL(hdr210_send_metadata)},
+        {"hdr210-show-labels", OPT_BOOL(hdr210_show_labels)},
         {"hdr210-target-gamma", OPT_FLOAT(hdr210_target_gamma), M_RANGE(1, 4)},
         {"hdr210-calibration-gamma", OPT_FLOAT(hdr210_calibration_gamma), M_RANGE(1, 4)},
 #if HAVE_CB1_ADAPTER
@@ -424,6 +426,7 @@ const struct m_sub_options gl_next_conf = {
         .target_hint_strict = true,
         .hdr210_target_gamma = 2.2f,
         .hdr210_send_metadata = true,
+        .hdr210_show_labels = true,
         .hdr210_calibration_gamma = 2.2f,
     },
     .size = sizeof(struct gl_next_opts),

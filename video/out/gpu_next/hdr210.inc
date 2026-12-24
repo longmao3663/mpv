@@ -76,6 +76,8 @@ static bool hdr210_vulkan_surface_hdr10(const struct pl_swapchain_frame *frame)
 static void hdr210_labels(struct mppl_video *p, int labels)
 {
     struct hdr210_compare *c = &p->hdr210;
+    if (!p->next_opts->hdr210_show_labels)
+        labels = 0;
     int x = hdr210_divider_x(p);
     if (labels == c->labels &&
         (!labels || (x == c->labels_x && mp_rect_equals(&c->dst, &p->dst) &&
