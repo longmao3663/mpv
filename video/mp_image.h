@@ -119,6 +119,8 @@ typedef struct mp_image {
     bool dovi_split_au;
     bool dovi_el_expected;
     bool dovi_pair_corrupt;
+    // Real Dolby Vision independent-layer BL stream provenance, not AU pairing.
+    bool dovi_layered;
     /* container reported FPS; can be incorrect, or 0 if unknown */
     double nominal_fps;
     /* for private use */

@@ -305,7 +305,8 @@ static bool hdr210_can_request_hdr10(struct mppl_video *p)
 
 static bool hdr210_passthrough_source(const struct mp_image *image)
 {
-    return image && image->dolby_vision_profile <= 0 && !image->params.repr.dovi &&
+    return image && !image->dovi_layered &&
+           image->dolby_vision_profile <= 0 && !image->params.repr.dovi &&
            image->params.repr.sys == PL_COLOR_SYSTEM_BT_2020_NC &&
            image->params.color.primaries == PL_COLOR_PRIM_BT_2020 &&
            image->params.color.transfer == PL_COLOR_TRC_PQ;

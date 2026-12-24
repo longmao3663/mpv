@@ -1363,6 +1363,8 @@ static void handle_layered_video_group(demuxer_t *demuxer, AVStreamGroup *stg)
 {
     lavf_priv_t *priv = demuxer->priv;
     AVStreamGroupLayeredVideo *layered = stg->params.layered_video;
+    if (!layered)
+        return;
 
     if (group_num_entries(stg) != 2 || layered->el_index >= group_num_entries(stg)) {
         MP_WARN(demuxer, "Dolby Vision group %u: expected 2 streams with valid "
@@ -1374,15 +1376,24 @@ static void handle_layered_video_group(demuxer_t *demuxer, AVStreamGroup *stg)
     AVStream *el_st = group_entry_stream(stg, layered->el_index);
     AVStream *bl_st = group_entry_stream(stg, layered->el_index ? 0 : 1);
 
-    if (!el_st || !bl_st)
+    if (!el_st || !bl_st || el_st == bl_st)
         return;
     if ((size_t)el_st->index >= priv->num_streams || (size_t)bl_st->index >= priv->num_streams)
+        return;
+    if (!priv->streams[el_st->index] || !priv->streams[bl_st->index])
         return;
 
     struct sh_stream *el_sh = priv->streams[el_st->index]->sh;
     struct sh_stream *bl_sh = priv->streams[bl_st->index]->sh;
-    if (!el_sh || !bl_sh)
+    if (!el_sh || !bl_sh || el_sh->type != STREAM_VIDEO ||
+        bl_sh->type != STREAM_VIDEO || !bl_sh->codec)
         return;
+
+    // This comes exclusively from FFmpeg's real Dolby Vision stream group,
+    // never ordinary dependent/LCEVC tracks or inferred HDR10 metadata. Mark
+    // the BL even if the group has no profile/config record, or the current
+    // access unit is missing its EL/RPU. Native playback owns the BL.
+    bl_sh->codec->dovi_layered = true;
 
     // Group storage is attached to the BL so its lifetime tracks the demuxer.
     struct sh_stream_group *group = talloc_zero(bl_sh, struct sh_stream_group);

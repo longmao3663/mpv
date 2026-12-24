@@ -97,7 +97,7 @@ struct priv {
 static bool native_dovi_supported(const struct mp_image *in)
 {
     struct mp_rect crop = in->params.crop;
-    return in->dolby_vision_profile == 5 && in->params.repr.dovi &&
+    return !in->dovi_layered && in->dolby_vision_profile == 5 && in->params.repr.dovi &&
            !in->enhancement_layer && hdr210_dovi_dimensions_supported(in->w, in->h) &&
            crop.x0 == 0 && crop.y0 == 0 && crop.x1 == in->w && crop.y1 == in->h;
 }
@@ -111,7 +111,7 @@ static bool preserve_native_dovi(const struct mp_image *in)
                    type == AV_FRAME_DATA_DOVI_RPU_BUFFER;
     }
     return hdr210_dovi_native_required(in->dolby_vision_profile, has_dovi,
-                                       in->enhancement_layer != NULL);
+                                       in->enhancement_layer != NULL, in->dovi_layered);
 }
 
 static void native_dovi_clear_metadata(struct mp_image *out)

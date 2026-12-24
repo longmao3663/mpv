@@ -1348,6 +1348,7 @@ static int decode_frame(struct mp_filter *vd)
     ctx->hwdec_fail_count = 0;
 
     mpi->dolby_vision_profile = ctx->codec->dv_profile;
+    mpi->dovi_layered = ctx->codec->dovi_layered;
     mpi->pts = mp_pts_from_av(ctx->pic->pts, &ctx->codec_timebase);
     mpi->dovi_split_au = ctx->codec->dovi_split_au;
     if (mpi->dovi_split_au && ctx->pic->opaque_ref &&

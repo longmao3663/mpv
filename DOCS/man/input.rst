@@ -3123,6 +3123,12 @@ Property list
     ``video-frame-info/estimated-smpte-timecode``
         Estimated timecode based on the current playback position and frame count.
 
+    ``video-frame-info/dolby-vision-layered-source``
+        Whether the current image originates from a base stream in a real
+        Dolby Vision independent-layer stream group. This remains true when
+        the current enhancement layer or RPU is missing. It is not a claim
+        of FEL reconstruction or a declared Dolby Vision profile.
+
     ``video-frame-info/dolby-vision-bl-rpu-buffer``,
     ``video-frame-info/dolby-vision-el-rpu-buffer``
         Whether a non-empty RPU buffer is attached as side data to the current
@@ -3782,6 +3788,11 @@ Property list
         values currently. It's possible that future mpv versions will make
         these properties unavailable instead in this case.
 
+    ``track-list/N/dolby-vision-layered``
+        Whether this video base track belongs to a real independent-layer
+        Dolby Vision stream group. Does not infer a profile or guarantee
+        parsed metadata or enhancement-layer availability.
+
     ``track-list/N/dolby-vision-profile``, ``track-list/N/dolby-vision-level``
         Dolby Vision profile and level declared by the container. These do not
         establish that an RPU was parsed or that an enhancement layer was used.
@@ -3854,6 +3865,7 @@ Property list
                 "replaygain-track-gain" MPV_FORMAT_DOUBLE
                 "replaygain-album-peak" MPV_FORMAT_DOUBLE
                 "replaygain-album-gain" MPV_FORMAT_DOUBLE
+                "dolby-vision-layered" MPV_FORMAT_FLAG
                 "dolby-vision-profile" MPV_FORMAT_INT64
                 "dolby-vision-level" MPV_FORMAT_INT64
                 "dolby-vision-compatibility-id" MPV_FORMAT_INT64

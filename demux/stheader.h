@@ -178,6 +178,9 @@ struct mp_codec_params {
     struct mp_rect crop;         // crop to be applied
 
     bool dovi;
+    // Selected BL belongs to a real AV_STREAM_GROUP_PARAMS_DOLBY_VISION
+    // independent-layer stream group. Not a profile or per-AU EL claim.
+    bool dovi_layered;
     uint8_t dv_profile;
     uint8_t dv_level;
     bool dovi_split_au;     // BL/EL views must preserve the same split AU identity

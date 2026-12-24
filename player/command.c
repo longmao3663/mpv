@@ -2250,6 +2250,8 @@ static int get_track_entry(int item, int action, void *arg, void *ctx)
                         .unavailable = !has_rg},
         {"replaygain-album-gain", SUB_PROP_FLOAT(rg.album_gain),
                         .unavailable = !has_rg},
+        {"dolby-vision-layered", SUB_PROP_BOOL(p.dovi_layered),
+                        .unavailable = track->type != STREAM_VIDEO},
         {"dolby-vision-profile", SUB_PROP_INT(p.dv_profile),
                         .unavailable = !p.dovi},
         {"dolby-vision-level", SUB_PROP_INT(p.dv_level),
@@ -2942,6 +2944,7 @@ static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
 
     struct m_sub_property props[] = {
         {"picture-type",    SUB_PROP_STR(pict_type), .unavailable = !pict_type},
+        {"dolby-vision-layered-source", SUB_PROP_BOOL(f->dovi_layered)},
         {"dolby-vision-bl-rpu-buffer", SUB_PROP_BOOL(bl.raw_rpu)},
         {"dolby-vision-bl-parsed-metadata", SUB_PROP_BOOL(bl.parsed_metadata)},
         {"dolby-vision-el-rpu-buffer", SUB_PROP_BOOL(el.raw_rpu),

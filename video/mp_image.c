@@ -573,6 +573,7 @@ void mp_image_copy_attributes(struct mp_image *dst, struct mp_image *src)
     dst->dovi_pair_pts_valid = src->dovi_pair_pts_valid;
     dst->dovi_split_au = src->dovi_split_au;
     dst->dovi_el_expected = src->dovi_el_expected;
+    dst->dovi_layered = src->dovi_layered;
     dst->dovi_pair_corrupt = src->dovi_pair_corrupt;
     dst->params.vflip = src->params.vflip;
     dst->params.rotate = src->params.rotate;
