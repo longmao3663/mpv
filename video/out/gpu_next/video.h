@@ -63,6 +63,7 @@ void mppl_video_configure_queue(struct mppl_video *p, struct vo *vo);
 void mppl_video_reload_options(struct mppl_video *p);
 bool mppl_video_want_alpha(struct mppl_video *p);
 bool mppl_video_opts_want_alpha(struct mpv_global *global);
+bool mppl_video_opts_want_cb1(struct mpv_global *global);
 bool mppl_video_icc_auto_enabled(struct mppl_video *p);
 bool mppl_video_set_icc_profile(struct mppl_video *p, struct bstr icc);
 void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
@@ -87,4 +88,5 @@ void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
 // Library rendering contexts do not expose the native HDR210 swapchain.
 void mppl_video_hdr210_set_owner(struct mppl_video *p, struct vo *vo);
 void mppl_video_hdr210_frame_submitted(struct mppl_video *p);
+void mppl_video_cb1_frame_submitted(struct mppl_video *p, bool accepted);
 int mppl_video_hdr210_control(struct mppl_video *p, uint32_t request, void *data);

@@ -131,3 +131,6 @@ option('pdf-build', type: 'feature', value: 'disabled', description: 'PDF manual
 
 option('hdr210', type: 'feature', value: 'auto', description: 'libmadvr HDR210 video filter')
 option('hdr210-sdk', type: 'string', value: '', description: 'Path to the libmadvr SDK prefix')
+
+# Local experimental adapter: independent of the stock renderer until presentation wiring is qualified.
+option('cb1-adapter', type: 'feature', value: 'disabled', description: 'Build the matched GPL CB1 GLES Reference adapter (experimental)')

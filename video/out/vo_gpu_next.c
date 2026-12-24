@@ -119,7 +119,9 @@ static void flip_page(struct vo *vo)
     struct priv *p = vo->priv;
 
     if (p->frame_pending) {
-        if (!pl_swapchain_submit_frame(p->sw))
+        bool accepted = pl_swapchain_submit_frame(p->sw);
+        mppl_video_cb1_frame_submitted(p->renderer, accepted);
+        if (!accepted)
             MP_ERR(vo, "Failed presenting frame!\n");
         else
             mppl_video_hdr210_frame_submitted(p->renderer);

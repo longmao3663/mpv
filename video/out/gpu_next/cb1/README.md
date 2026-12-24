@@ -1,0 +1,112 @@
+# CB1 adapter: opt-in native VO candidate, default OFF and runtime qualification pending
+
+Based on mpv P1/P2 commit 7222d0e. The CB1 SDK owns the host contract dv_host.c and dv_host.h from longmao3663/CB1 44d3efa2195fcb278bcc2808db5dabc16e96a0c3 (fork of CroqueMr/libreelec-CB1) (adapters/mpv/). This adapter links that original single implementation. New adapter files are GPL-2.0-or-later.
+
+## Build gate
+
+-Dcb1-adapter=disabled is the default. Explicit enabled requires GPL Linux,
+one matched FFmpeg/libplacebo CB1 installation, and a dvbridge-core pkg-config
+entry. Upstream CB1 CMake builds libdvbridge_core.a (PIC) but does not install a
+.pc. SDK packager must install the actual archive and its public header closure
+from exact matched CB1 revision and supply equivalent pkg-config fields:
+
+    prefix=<isolated SDK prefix>
+    libdir=<isolated SDK prefix>/lib
+    includedir=<isolated SDK prefix>/include/dvbridge
+    Name: dvbridge-core
+    Description: matched CB1 native rendering core
+    Version: 2.4
+    Requires.private: libplacebo libavcodec libavutil glesv2 egl libdrm libva
+    Libs: -L$libdir -ldvbridge_core
+    Libs.private: -ldl -lpthread -lm
+    Cflags: -I$includedir
+
+Use pkg-config variable syntax for libdir/includedir references. Do not use the
+stock LP .420/FFmpeg stock 9.1 library with CB1 headers. The real CB1 constructor, six LP ABI query symbols and both FFmpeg ABI markers
+must link and match at configuration time. With HDR210 enabled, require its
+SDK receipt of the exact consumer LP struct layout. Startup refuses the whole
+modified-stack player on ABI mismatch, even if CB1 rendering is off. The adapter verifies six runtime LP ABI
+values and the FFmpeg runtime marker via dladdr of av_dovi_alloc and RTLD_NOLOAD
+lookup for both av_dovi_alloc (avutil) and avcodec_version (avcodec), so stock same-SONAME producers/getters are rejected.
+The option gates an explicit --cb1-reference=off|sdr|hdr10 native VO route, default off. A successful compile alone does not qualify native playback.
+
+## Actual output paths
+
+* HDR10 output: original validated DV picture ->
+  dvbridge_render_hdr10_policy_rgb (HDR10 Expert / Reference, explicit display
+  peak/panel/gamut) -> dvbridge_render_hdr10_policy_resolve (quantization only).
+* SDR output: original validated DV -> dvbridge_render_sdr_policy_rgb ->
+  dvbridge_render_sdr_policy_resolve. Stage one strictly requires BT.709,
+  gamma 2.2 with explicit peak and black. No HDR/DV signalling in SDR.
+* No Linux TV-led mode. dvbridge_render_master_reference* produces packed DV
+  transport, using GL state and packing contracts. Do not substitute it for
+  ordinary HDR10/SDR or call the HDR10/SDR path bit-exact packed Master.
+* Initial bridge only admits current same GLES context with real matched ABI. If requested before creation, use CB1 explicit opt-in pl_opengl_create_with_gles_compute on a GLES 3.1+ context. The default mpv constructor remains unchanged.
+  CB1 contains direct GL/GLES texture/retirement operations; a pl_gpu constructor
+  alone cannot authorize the Vulkan path. No separate context/texture import.
+* Real aligned FFmpeg AVDOVIMetadata side data required. P5/MEL do not require an
+  FEL residual; signaled FEL requires verified association and a successful
+  fel_reconstructed receipt. CB1 validates metadata and implements the actual
+  mapping; no copied/simulated algorithm.
+
+## Implemented experimental render/submit seam (runtime qualification pending)
+
+1. Keep source mapping and GL resource ownership in video/out/gpu_next/video.c
+   map_frame/unmap_frame. Read the selected single pl_frame and its user_data
+   mp_image. Obtain original AV_FRAME_DATA_DOVI_METADATA from mp_image.ff_side_data
+   from exact BL or associated EL as appropriate; do not pass mapped
+   pl_dovi_metadata. Caller retains the original decoder/texture/import leases.
+   This first adapter rejects acquire/release-managed textures; hardware import
+   requires a separate lease qualification. No interpolation, rotation, crop,
+   mismatched aspect, arbitrary scaling, overlays/subtitles, ICC/LUT.
+2. At mppl_video_render_frame, after single-frame selection, target acceptance,
+   and confirmation no HDR210-managed, compared or already mapped picture:
+   execute the explicitly selected CB1 route INSTEAD OF pl_render_image_mix.
+   Pass actual original source encoding, association, accepted colour transfer,
+   bit depth/range and explicit display profile. On unsupported target/source
+   reject CB1, do not report success. TV-led must not be a Linux choice.
+3. On MP_CB1_PREPARED, consume the exact already-written target. No native tone
+   mapping, peak detection, ICC, interpolation or quantization afterward.
+   mp_cb1_prepared_signal returns candidate container colour/HDR fields, not
+   actual HDMI feedback. The real backend must negotiate PQ/BT.2020 and >=10bit
+   before HDR resolve and program the correct signal, clearing it when switching
+   back to SDR. An ordinary submission never implies a VSIF or TV-led.
+4. Bind the immutable host ticket, exact target and policy identity to this
+   frame. vo_gpu_next.c flip_page checks pl_swapchain_submit_frame; use the
+   accepted exact target/ticket when calling mp_cb1_presented, not the latest
+   frame. This is host submission feedback, not proof of physical display.
+   Retain display target through actual swapchain completion. Paused redraw must
+   not advance picture state. Cancel/reset on real seek, stream/mode change or
+   policy revision.
+5. This adapter uses pl_gpu_finish after CB1 render/resolve as a conservative
+   initial ingress retirement barrier. Caller retains the real GL source and
+   target through that completion. On rejected render after successful drain,
+   mark the explicit CB1 route unavailable; do not silently substitute native
+   rendering or map the CB1 result again. GPU loss means quarantine imports/target; no replay
+   with failed GPU until graphics teardown/recreation. Destroy only on the
+   original context, after GPU/display retirement. GPU-sync/lease optimization
+   and explicit post-mapping subtitle/UI composition are later stages.
+
+## Experimental invocation and evidence
+
+Build with the matched SDK and enable -Dcb1-adapter=enabled. Native GLES VO is
+required at startup, so a later live toggle may require player restart.
+For synthetic 384x256 test content with no subtitle or UI:
+
+    mpv --no-config --vo=gpu-next --gpu-api=opengl --gpu-context=x11egl --opengl-es=yes --cb1-reference=sdr --cb1-peak=80 --cb1-assume-gamma22=yes --no-osc --osd-level=0 --sid=no --interpolation=no --geometry=384x256 --video-unscaled=yes test-dv.mp4
+
+The explicit assume-gamma22 option admits an uncalibrated SDR surface whose
+OS color-space label is sRGB under a user-selected power-2.2 assumption; without
+this option actual Gamma22 negotiation is required. It is not an sRGB
+piecewise converter or measured physical EOTF. This Linux GL backend has no
+HDR recreation/metadata contract in the current mpv wrapper, so HDR10 is
+expected to reject unless existing actual display and negotiated swapchain
+both carry an exactly matching PQ/BT.2020 HDR receipt (>=10 bits). No GUI blend
+or fake color-space hint after rendering.
+
+Original CB1 host admission/epoch/commit tests pass. Adapter source plus actual
+GPU-next render, GL context and native submit source files were syntax-checked
+against installed 7.420 CB1 and FFmpeg 9.1 CB1 headers including both FFmpeg ABI
+markers. Full link + real GPU rendered picture/metadata/commit, FEL pixel
+verification, HDR output and performance remain pending. Do not claim Reference
+playback or physical HDR based only on host tests or syntax-check.

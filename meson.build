@@ -376,6 +376,65 @@ if not hdr210.disabled()
     endif
 endif
 
+# CB1 is GPL and directly consumes a matched FFmpeg/libplacebo C ABI.
+# Do not auto-prefer a stale distro lib or mix stock/modified LP .so.420.
+cb1_opt = get_option('cb1-adapter')
+features += {'cb1-adapter': false}
+if not cb1_opt.disabled()
+    if not linux or not features['gpl']
+        error('CB1 adapter requires Linux GLES and a GPL build')
+    endif
+    cb1_core = dependency('dvbridge-core', required: true, static: true)
+    cb1_deps = [cb1_core, libplacebo, libavcodec, libavutil]
+    cb1_probe = cc.run('''
+        #include <libplacebo/renderer.h>
+        #include <libplacebo/shaders/colorspace.h>
+        #include <libavutil/dovi_meta.h>
+        #include <libavcodec/avcodec.h>
+        #include <dvbridge_render.h>
+        int main(void) {
+            AVDOVIDmData d = {0};
+            d.dvbridge_original_length = sizeof(d.dvbridge_original_bytes);
+            uint64_t expected = av_dovi_cb1_metadata_abi_expected();
+            return pl_cb1_curve_abi() != PL_CB1_CURVE_ABI ||
+                   pl_cb1_processing_abi() != PL_CB1_PROCESSING_ABI ||
+                   pl_cb1_chroma_filter_abi() != PL_CB1_CHROMA_FILTER_API ||
+                   pl_cb1_expert_tone_abi() != PL_CB1_EXPERT_TONE_ABI ||
+                   pl_cb1_dovi_reference_abi() != PL_CB1_DOVI_REFERENCE_ABI ||
+                   pl_cb1_fel_filter_abi() != PL_CB1_FEL_FILTER_API ||
+                   av_dovi_cb1_metadata_abi() != expected ||
+                   avcodec_dovi_cb1_metadata_abi() != expected ||
+                   dvbridge_renderer_create(0) != 0 ||
+                   d.dvbridge_original_length == 0 || expected == 0;
+        }
+    ''', dependencies: cb1_deps, name: 'matched CB1 render and metadata ABI')
+    if not cb1_probe.compiled() or cb1_probe.returncode() != 0
+        error('CB1 renderer requires the actual matched CB1 libplacebo and FFmpeg SDK')
+    endif
+    if features['hdr210']
+        hdr210_cb1_dep = declare_dependency(compile_args: ['-I' + hdr210_headers],
+                                             link_args: [hdr210_library])
+        hdr210_cb1_probe = cc.run('''
+            #include <stdint.h>
+            #include <libplacebo/renderer.h>
+            #include <hdr210_gpu_common.h>
+            int main(void) {
+                uint64_t expected = ((uint64_t)sizeof(struct pl_render_params) << 32) |
+                                    ((uint64_t)sizeof(struct pl_dovi_metadata) << 16) |
+                                    sizeof(struct pl_color_map_params);
+                return hdr210_gpu_cb1_libplacebo_abi() != expected;
+            }
+        ''', dependencies: [hdr210_cb1_dep, libplacebo],
+             name: 'HDR210 SDK matched CB1 libplacebo ABI')
+        if not hdr210_cb1_probe.compiled() or hdr210_cb1_probe.returncode() != 0
+            error('Cannot combine CB1 with an unqualified HDR210 SDK: ABI receipt mismatch')
+        endif
+    endif
+    dependencies += cb1_core
+    sources += files('video/out/gpu_next/cb1/adapter.c')
+    features += {'cb1-adapter': true}
+endif
+
 mswin_flags = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-DUNICODE',
                '-DCOBJMACROS', '-DINITGUID', '-DNOMINMAX',
                '-D_USE_MATH_DEFINES', '-DWIN32_LEAN_AND_MEAN',

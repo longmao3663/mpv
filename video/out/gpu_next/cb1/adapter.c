@@ -1,0 +1,315 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "config.h"
+#include "adapter.h"
+#include <stdlib.h>
+#include <math.h>
+#include <dlfcn.h>
+#include <EGL/egl.h>
+#include <libplacebo/opengl.h>
+#include <libplacebo/shaders/colorspace.h>
+#include <libavutil/dovi_meta.h>
+#include <libavcodec/avcodec.h>
+#include <dvbridge_render.h>
+#include <dvbridge_metadata_bounds.h>
+#if HAVE_HDR210
+#include <hdr210_gpu_common.h>
+#endif
+
+struct mp_cb1 {
+    pl_gpu gpu;
+    EGLContext context;
+    struct dvbridge_renderer *renderer;
+    struct cb1_host guard;
+    struct dvbridge_identity identity;
+    pl_tex prepared_target; // non-owning; exact target only
+    bool failed;
+};
+
+static bool matched_provider(void *anchor, const char *marker)
+{
+    Dl_info info, found;
+    if (!dladdr(anchor, &info) || !info.dli_fname)
+        return false;
+    void *handle = dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
+    if (!handle)
+        return false;
+    uint64_t (*query)(void) = (uint64_t (*)(void))dlsym(handle, marker);
+    bool ok = query && dladdr((void *)query, &found) &&
+              found.dli_fbase == info.dli_fbase &&
+              query() == av_dovi_cb1_metadata_abi_expected();
+    dlclose(handle);
+    return ok;
+}
+
+bool mp_cb1_stack_abi_supported(void)
+{
+    // Stock libs can share SONAME/version. Both the actual decoder producer
+    // and metadata utility provider used by this process must carry the marker.
+    bool ff_ok = matched_provider((void *)av_dovi_alloc, "av_dovi_cb1_metadata_abi") &&
+                 matched_provider((void *)avcodec_version, "avcodec_dovi_cb1_metadata_abi");
+#if HAVE_HDR210
+    // HDR210 also passes libplacebo structs across its ABI boundary. Refuse
+    // the entire modified-stack player, even in native mode, if its SDK
+    // wasn't compiled for the exact layout of the active LP provider.
+    const uint64_t hdr210_expected =
+        ((uint64_t)sizeof(struct pl_render_params) << 32) |
+        ((uint64_t)sizeof(struct pl_dovi_metadata) << 16) |
+        sizeof(struct pl_color_map_params);
+    if (hdr210_gpu_cb1_libplacebo_abi() != hdr210_expected)
+        return false;
+#endif
+    return ff_ok && pl_cb1_curve_abi() == PL_CB1_CURVE_ABI &&
+           pl_cb1_processing_abi() == PL_CB1_PROCESSING_ABI &&
+           pl_cb1_chroma_filter_abi() == PL_CB1_CHROMA_FILTER_API &&
+           pl_cb1_expert_tone_abi() == PL_CB1_EXPERT_TONE_ABI &&
+           pl_cb1_dovi_reference_abi() == PL_CB1_DOVI_REFERENCE_ABI &&
+           pl_cb1_fel_filter_abi() == PL_CB1_FEL_FILTER_API;
+}
+
+bool mp_cb1_runtime_supported(pl_gpu gpu)
+{
+    return gpu && pl_opengl_get(gpu) && gpu->glsl.gles &&
+           mp_cb1_stack_abi_supported() && !pl_gpu_is_failed(gpu);
+}
+
+struct mp_cb1 *mp_cb1_create(pl_gpu gpu, enum mp_cb1_output output)
+{
+    // Compiled default-off. CB1's default Core build links GLES directly;
+    // native GL/Vulkan forwarding or separately created contexts are not admitted.
+    if (output != MP_CB1_SDR && output != MP_CB1_HDR10)
+        return NULL;
+    if (!mp_cb1_runtime_supported(gpu) || eglGetCurrentContext() == EGL_NO_CONTEXT)
+        return NULL;
+    struct mp_cb1 *s = calloc(1, sizeof(*s));
+    if (!s)
+        return NULL;
+    s->renderer = dvbridge_renderer_create(gpu);
+    if (!s->renderer) {
+        free(s);
+        return NULL;
+    }
+    s->gpu = gpu;
+    s->context = eglGetCurrentContext();
+    cb1_host_init(&s->guard);
+    return s;
+}
+
+static bool full_source(const struct pl_frame *f, int *w, int *h)
+{
+    if (!f || f->num_planes < 1 || f->num_planes > 4 ||
+        f->num_overlays || f->rotation || f->icc || f->profile.len || f->lut ||
+        f->acquire || f->release)
+        return false;
+    pl_tex tex = f->planes[0].texture;
+    if (!tex)
+        return false;
+    *w = tex->params.w;
+    *h = tex->params.h;
+    return *w > 0 && *h > 0 && f->crop.x0 == 0 && f->crop.y0 == 0 &&
+           ((f->crop.x1 == *w && f->crop.y1 == *h) ||
+            (f->crop.x1 == 0 && f->crop.y1 == 0));
+}
+
+enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture *p,
+                                 struct cb1_host_ticket *ticket)
+{
+    if (!s || s->failed || !p || !ticket || s->prepared_target ||
+        eglGetCurrentContext() != s->context)
+        return MP_CB1_UNAVAILABLE;
+    struct dvbridge_policy policy = { .revision = p->revision };
+    int w, h, tw, th;
+    if (!p->source_encoded || p->native_osd_or_lut ||
+        !full_source(p->source, &w, &h) ||
+        !full_source(p->target, &tw, &th) || p->target->num_planes != 1 ||
+        (int64_t)w * th != (int64_t)h * tw ||
+        p->source->repr.sys != PL_COLOR_SYSTEM_DOLBYVISION ||
+        p->source->color.transfer != PL_COLOR_TRC_PQ ||
+        !p->source->repr.dovi ||
+        !p->metadata || !dvbridge_metadata_bounds(p->metadata, p->metadata_size) ||
+        !isfinite(p->pts) || !isfinite(p->el_pts) ||
+        !p->revision || !isfinite(p->peak_nits) || !isfinite(p->black_nits))
+        return MP_CB1_REJECTED;
+
+    const struct pl_frame *source = p->source;
+    // Copy the descriptor, not pixels; the host must hold every imported plane
+    // through completion. A matched decoded MEL frame is not an FEL residual.
+    struct pl_frame admitted = *source;
+    struct pl_frame admitted_el;
+    admitted.crop = (pl_rect2df){0, 0, w, h};
+    const AVDOVIRpuDataHeader *header = av_dovi_get_header((const AVDOVIMetadata *)p->metadata);
+    bool fel = !header->disable_residual_flag;
+    if (fel && (!p->el_matched || !source->enhancement_layer ||
+                p->pts != p->el_pts))
+        return MP_CB1_REJECTED;
+    if (fel) {
+        int ew, eh;
+        if (!full_source(source->enhancement_layer, &ew, &eh))
+            return MP_CB1_REJECTED;
+        // mpv leaves EL crop all-zero (the libplacebo full-raster sentinel).
+        // Normalize the descriptor explicitly for CB1; do not mutate the queue.
+        admitted_el = *source->enhancement_layer;
+        admitted_el.crop = (pl_rect2df){0, 0, ew, eh};
+        admitted.enhancement_layer = &admitted_el;
+    } else {
+        admitted.enhancement_layer = NULL;
+    }
+    pl_tex dst = p->target->planes[0].texture;
+    for (int n = 0; n < admitted.num_planes; n++)
+        if (!admitted.planes[n].texture || admitted.planes[n].texture == dst)
+            return MP_CB1_REJECTED;
+    if (admitted.enhancement_layer)
+        for (int n = 0; n < admitted.enhancement_layer->num_planes; n++)
+            if (!admitted.enhancement_layer->planes[n].texture ||
+                admitted.enhancement_layer->planes[n].texture == dst)
+                return MP_CB1_REJECTED;
+    struct dvbridge_color checked;
+    if (!dvbridge_map_color(&checked, p->metadata, p->metadata_size, fel))
+        return MP_CB1_REJECTED;
+
+    if (p->target->repr.sys != PL_COLOR_SYSTEM_RGB ||
+        p->target->repr.levels != (p->limited ? PL_COLOR_LEVELS_LIMITED : PL_COLOR_LEVELS_FULL))
+        return MP_CB1_REJECTED;
+    switch (p->output) {
+    case MP_CB1_HDR10:
+        if (p->bits < 10 || p->bits > 16 ||
+            p->target->color.primaries != PL_COLOR_PRIM_BT_2020 ||
+            p->target->color.transfer != PL_COLOR_TRC_PQ)
+            return MP_CB1_REJECTED;
+        policy.mode = DVBRIDGE_MODE_HDR10_EXPERT;
+        if (p->panel != MP_CB1_PANEL_OLED && p->panel != MP_CB1_PANEL_LCD)
+            return MP_CB1_REJECTED;
+        enum dvbridge_gamut gamut = p->gamut == MP_CB1_GAMUT_BT709 ? DVBRIDGE_GAMUT_BT709 :
+                                    p->gamut == MP_CB1_GAMUT_P3_D65 ? DVBRIDGE_GAMUT_P3_D65 :
+                                    p->gamut == MP_CB1_GAMUT_BT2020 ? DVBRIDGE_GAMUT_BT2020 :
+                                    DVBRIDGE_GAMUT_UNSET;
+        if (!gamut)
+            return MP_CB1_REJECTED;
+        policy.tv = (struct dvbridge_tv_profile){p->peak_nits,
+            p->panel == MP_CB1_PANEL_OLED ? DVBRIDGE_PANEL_OLED : DVBRIDGE_PANEL_LCD, gamut};
+        policy.expert_black_nits = p->black_nits;
+        policy.expert_output_bits = p->bits;
+        policy.expert_output_limited = p->limited;
+        break;
+    case MP_CB1_SDR:
+        // Restricted explicit 2.2 power-law output. Never relabel sRGB.
+        if (p->bits < 8 || p->bits > 16 ||
+            p->target->color.primaries != PL_COLOR_PRIM_BT_709 ||
+            p->target->color.transfer != PL_COLOR_TRC_GAMMA22)
+            return MP_CB1_REJECTED;
+        policy.mode = DVBRIDGE_MODE_SDR;
+        policy.sdr = (struct dvbridge_sdr_profile){.preset=DVBRIDGE_SDR_CUSTOM,
+            .peak_nits=p->peak_nits, .gamma=2.2, .black_nits=p->black_nits,
+            .gamut=DVBRIDGE_GAMUT_BT709};
+        break;
+    default:
+        return MP_CB1_REJECTED;
+    }
+    if (dvbridge_policy_validate(&policy) != DVBRIDGE_POLICY_VALID ||
+        !dvbridge_renderer_supports_mode(s->renderer, policy.mode))
+        return MP_CB1_REJECTED;
+    const struct cb1_host_frame frame = {
+        .source=fel ? CB1_HOST_DV_FEL : source->enhancement_layer ? CB1_HOST_DV_MEL : CB1_HOST_DV_SINGLE,
+        .encoding=CB1_HOST_SOURCE_ENCODED, .valid_rpu=true,
+        .matched_el=fel && p->el_matched,
+    };
+    const struct cb1_host_caps caps = {
+        .reference_abi_verified=true,
+        .reference_fel_supported=fel && dvbridge_renderer_supports_mode(s->renderer,
+                                                                    DVBRIDGE_MODE_MASTER_REFERENCE),
+    };
+    if (cb1_host_prepare(&s->guard, CB1_HOST_REFERENCE, &frame, &caps, ticket) != CB1_HOST_OK)
+        return MP_CB1_REJECTED;
+    s->identity = (struct dvbridge_identity){ticket->epoch, ticket->sequence, p->revision};
+    struct dvbridge_geometry geometry = {
+        .source_width=w, .source_height=h, .width=tw, .height=th,
+        .target_width=tw, .target_height=th,
+    };
+    const double el_pts = fel ? p->el_pts : p->pts;
+    const pl_tex tex = p->target->planes[0].texture;
+    const bool flip = p->target->planes[0].flipped;
+    bool ok;
+    if (p->output == MP_CB1_HDR10) {
+        ok = dvbridge_render_hdr10_policy_rgb(s->renderer, &policy, &s->identity,
+                 &admitted, p->metadata, p->metadata_size, p->pts, el_pts, geometry) &&
+             dvbridge_render_hdr10_policy_resolve(s->renderer, tex, flip, p->limited, p->bits);
+    } else {
+        ok = dvbridge_render_sdr_policy_rgb(s->renderer, &policy, &s->identity,
+                 &admitted, p->metadata, p->metadata_size, p->pts, el_pts, geometry) &&
+             dvbridge_render_sdr_policy_resolve(s->renderer, tex, flip, p->limited, p->bits);
+    }
+    // Deliberately synchronous conservative import retirement; no fabricated
+    // reusable Vulkan/GL fences and no async texture reuse. A lost device must
+    // quarantine the caller-owned targets/imports until graphics teardown.
+    pl_gpu_finish(s->gpu);
+    if (pl_gpu_is_failed(s->gpu)) {
+        s->failed = true;
+        cb1_host_finish(&s->guard, *ticket, false);
+        return MP_CB1_GPU_LOST;
+    }
+    const struct dvbridge_hdr10_policy_output *out =
+        dvbridge_render_policy_output(s->renderer);
+    if (!ok || !out || !out->resolved || out->final_target != tex ||
+        !dvbridge_identity_equal(&out->identity, &s->identity) ||
+        out->container.primaries != p->target->color.primaries ||
+        out->container.transfer != p->target->color.transfer ||
+        (fel && !out->fel_reconstructed)) {
+        dvbridge_render_policy_cancel(s->renderer);
+        cb1_host_finish(&s->guard, *ticket, false);
+        return MP_CB1_REJECTED;
+    }
+    s->prepared_target = tex;
+    return MP_CB1_PREPARED;
+}
+
+bool mp_cb1_prepared_signal(const struct mp_cb1 *s, struct pl_color_space *color)
+{
+    if (!s || !s->prepared_target || !color)
+        return false;
+    const struct dvbridge_hdr10_policy_output *out =
+        dvbridge_render_policy_output(s->renderer);
+    if (!out || !out->resolved || out->final_target != s->prepared_target ||
+        !dvbridge_identity_equal(&out->identity, &s->identity))
+        return false;
+    *color = out->container;
+    // This value is the prepared RGB container, not physical output feedback.
+    return true;
+}
+
+bool mp_cb1_presented(struct mp_cb1 *s, struct cb1_host_ticket ticket, pl_tex target,
+                      bool accepted)
+{
+    if (!s || !s->prepared_target || target != s->prepared_target ||
+        !s->guard.active || ticket.epoch != s->guard.pending.epoch ||
+        ticket.sequence != s->guard.pending.sequence || ticket.mode != s->guard.pending.mode)
+        return false;
+    bool ok = cb1_host_finish(&s->guard, ticket, accepted);
+    if (ok)
+        ok = dvbridge_render_policy_commit(s->renderer, &s->identity, target);
+    if (!ok)
+        dvbridge_render_policy_cancel(s->renderer);
+    s->prepared_target = NULL;
+    return ok;
+}
+
+void mp_cb1_reset(struct mp_cb1 *s)
+{
+    if (!s || s->failed)
+        return;
+    dvbridge_render_policy_cancel(s->renderer);
+    dvbridge_renderer_reset(s->renderer);
+    cb1_host_discontinuity(&s->guard);
+    s->prepared_target = NULL;
+}
+
+void mp_cb1_destroy(struct mp_cb1 *s)
+{
+    if (!s)
+        return;
+    // Caller has retained the current original GLES context and completed
+    // display retirement (or explicitly torn down the failed device).
+    dvbridge_renderer_destroy(s->renderer);
+    free(s);
+}

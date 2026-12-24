@@ -34,6 +34,9 @@
 #include "video.h"
 #include "context.h"
 #include "config.h"
+#if HAVE_CB1_ADAPTER
+#include "cb1/adapter.h"
+#endif
 #include "common/common.h"
 #include "common/stats.h"
 #include "input/input.h"
@@ -166,6 +169,20 @@ struct mppl_video {
     struct hwdec_slot hwdec;
     struct hwdec_slot el_hwdec;
     struct vo *hdr210_vo;
+#if HAVE_CB1_ADAPTER
+    struct mp_cb1 *cb1;
+    int cb1_mode, cb1_panel, cb1_gamut;
+    float cb1_peak, cb1_black;
+    bool cb1_assume_gamma22;
+    uint64_t cb1_revision, cb1_picture_id;
+    pl_tex cb1_cache, cb1_pending_target;
+    struct cb1_host_ticket cb1_ticket;
+    struct mp_image_params cb1_receipt;
+    struct pl_color_space cb1_surface_color;
+    struct pl_color_repr cb1_surface_repr;
+    bool cb1_cached, cb1_pending, cb1_flip, cb1_attempted;
+    const char *cb1_error;
+#endif
     struct hdr210_compare hdr210;
     struct hdr210_frame_state hdr210_frame;
     struct timer_pool *sw_upload_timer;
@@ -283,6 +300,11 @@ struct gl_next_opts {
     bool target_hint_strict;
     int hdr210_bits, hdr210_levels, hdr210_gamma_curve;
     int hdr210_signal;
+#if HAVE_CB1_ADAPTER
+    int cb1_reference, cb1_panel, cb1_gamut;
+    float cb1_peak, cb1_black;
+    bool cb1_assume_gamma22;
+#endif
     bool hdr210_send_metadata;
     float hdr210_target_gamma, hdr210_calibration_gamma;
     char **raw_opts;
@@ -370,6 +392,18 @@ const struct m_sub_options gl_next_conf = {
         {"hdr210-send-metadata", OPT_BOOL(hdr210_send_metadata)},
         {"hdr210-target-gamma", OPT_FLOAT(hdr210_target_gamma), M_RANGE(1, 4)},
         {"hdr210-calibration-gamma", OPT_FLOAT(hdr210_calibration_gamma), M_RANGE(1, 4)},
+#if HAVE_CB1_ADAPTER
+        {"cb1-reference", OPT_CHOICE(cb1_reference, {"off", MP_CB1_OFF},
+                                     {"sdr", MP_CB1_SDR}, {"hdr10", MP_CB1_HDR10})},
+        {"cb1-peak", OPT_FLOAT(cb1_peak), M_RANGE(0, 10000)},
+        {"cb1-black", OPT_FLOAT(cb1_black), M_RANGE(0, 1)},
+        {"cb1-panel", OPT_CHOICE(cb1_panel, {"unset", MP_CB1_PANEL_UNSET},
+                                 {"oled", MP_CB1_PANEL_OLED}, {"lcd", MP_CB1_PANEL_LCD})},
+        {"cb1-gamut", OPT_CHOICE(cb1_gamut, {"unset", MP_CB1_GAMUT_UNSET},
+                                 {"bt709", MP_CB1_GAMUT_BT709}, {"p3-d65", MP_CB1_GAMUT_P3_D65},
+                                 {"bt2020", MP_CB1_GAMUT_BT2020})},
+        {"cb1-assume-gamma22", OPT_BOOL(cb1_assume_gamma22)},
+#endif
         // No `target-lut-type` because we don't support non-RGB targets
         {"libplacebo-opts", OPT_KEYVALUELIST(raw_opts)},
         {0},
@@ -392,6 +426,10 @@ const struct m_sub_options gl_next_conf = {
     .size = sizeof(struct gl_next_opts),
     .change_flags = UPDATE_VIDEO,
 };
+
+#if HAVE_CB1_ADAPTER
+#include "cb1/route.inc"
+#endif
 
 static pl_buf get_dr_buf(struct mppl_video *p, const uint8_t *ptr)
 {
@@ -1597,6 +1635,10 @@ void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
         }
         enum peak_source expected_peak = compare && hdr210 ? PEAK_SPLIT :
             frame->current && !hdr210 && !pass_source ? PEAK_NATIVE : PEAK_NONE;
+#if HAVE_CB1_ADAPTER
+        if (p->next_opts->cb1_reference != MP_CB1_OFF)
+            expected_peak = PEAK_NONE;
+#endif
         if (p->peak_source != expected_peak) {
             // The native renderer is bypassed by the mapped single image and
             // passthrough. Drop its history before another path can use it.
@@ -1853,6 +1895,24 @@ static enum mppl_video_hint mppl_video_get_native_hint(struct mppl_video *p, str
 enum mppl_video_hint mppl_video_get_target_hint(struct mppl_video *p, struct vo_frame *frame,
                                                 struct pl_color_space *out_hint)
 {
+#if HAVE_CB1_ADAPTER
+    const struct gl_next_opts *cb1_opts = p->next_opts;
+    if (cb1_opts->cb1_reference != MP_CB1_OFF) {
+        // Do not create/destroy the real renderer before start_frame has
+        // acquired the native context. Hint only on the matched runtime.
+        if (!p->hdr210_vo || !mp_cb1_runtime_supported(p->gpu) ||
+            (cb1_opts->cb1_reference == MP_CB1_HDR10 &&
+             p->display_csp.transfer != PL_COLOR_TRC_PQ))
+            return MPPL_VIDEO_HINT_NONE;
+        *out_hint = cb1_opts->cb1_reference == MP_CB1_HDR10 ? pl_color_space_hdr10 :
+                                                             pl_color_space_srgb;
+        if (cb1_opts->cb1_reference == MP_CB1_SDR)
+            out_hint->transfer = PL_COLOR_TRC_GAMMA22;
+        out_hint->hdr = (struct pl_hdr_metadata){.max_luma = cb1_opts->cb1_peak,
+                                               .min_luma = cb1_opts->cb1_black};
+        return MPPL_VIDEO_HINT_SET;
+    }
+#endif
     struct pl_color_space native_hint = {0};
     enum mppl_video_hint native = mppl_video_get_native_hint(p, frame, &native_hint);
     struct hdr210_frame_state *h = &p->hdr210_frame;
@@ -2104,6 +2164,14 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
     const struct pl_hdr_metadata *signal_metadata = NULL;
     const char *metadata_state = "cleared";
     p->hdr210.presented = false;
+#if HAVE_CB1_ADAPTER
+    cb1_route_update(p);
+    if (p->cb1_mode != MP_CB1_OFF &&
+        (managed || hdr210 || compare || pass_request || pass_source)) {
+        cb1_reject(p, "HDR210/MADVR and CB1 are mutually exclusive");
+        goto done;
+    }
+#endif
     if (pass_source && hdr_hint && pq_surface) {
         struct pl_frame passthrough = target;
         passthrough.color = pl_color_space_hdr10;
@@ -2292,6 +2360,15 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
             update_hook_opts_dynamic(p, p->hooks[i], frame->current);
     }
 
+#if HAVE_CB1_ADAPTER
+    if (p->cb1_mode != MP_CB1_OFF && frame->current) {
+        if (cb1_route_draw(p, frame, &mix, &target, swframe, &params,
+                           can_interpolate, target_unknown, &target_csp, target_params))
+            valid = true;
+        // Explicit requested route is never silently relabelled native.
+        goto done;
+    }
+#endif
     // Render frame
     stats_time_start(p->stats, "render");
     bool render_ok = pl_render_image_mix(p->rr, &mix, &target, &params);
@@ -2332,10 +2409,11 @@ done:
             hdr210_submit_metadata(p, &output, signal_metadata, metadata_state);
         p->hdr210_output = output;
     }
-    if (!valid) // clear with purple to indicate error
+    if (!valid && !pl_gpu_is_failed(gpu)) // clear with purple to indicate error
         pl_tex_clear(gpu, swframe->fbo, (float[4]){ 0.5, 0.0, 1.0, 1.0 });
 
-    pl_gpu_flush(gpu);
+    if (!pl_gpu_is_failed(gpu))
+        pl_gpu_flush(gpu);
     return valid;
 }
 
@@ -2704,6 +2782,18 @@ bool mppl_video_opts_want_alpha(struct mpv_global *global)
     return res;
 }
 
+bool mppl_video_opts_want_cb1(struct mpv_global *global)
+{
+#if HAVE_CB1_ADAPTER
+    struct gl_next_opts *opts = mp_get_config_group(NULL, global, &gl_next_conf);
+    bool requested = opts->cb1_reference != MP_CB1_OFF;
+    talloc_free(opts);
+    return requested;
+#else
+    return false;
+#endif
+}
+
 void mppl_video_reload_options(struct mppl_video *p)
 {
     // Special case for --image-lut which requires a full reset.
@@ -2733,6 +2823,9 @@ bool mppl_video_showing_interpolated_frame(struct mppl_video *p)
 
 void mppl_video_reset(struct mppl_video *p)
 {
+#if HAVE_CB1_ADAPTER
+    cb1_route_reset(p);
+#endif
     // Defer until the first new frame (unique ID) actually arrives
     p->want_seek_reset = true;
     p->peak_detect_valid = false;
@@ -2952,6 +3045,9 @@ done:
 
 void mppl_video_uninit(struct mppl_video *p)
 {
+#if HAVE_CB1_ADAPTER
+    cb1_route_destroy(p);
+#endif
     if (p->hdr210_vo) {
         hdr210_release_metadata(p);
         hdr210_compare_clear(p);
@@ -3486,6 +3582,13 @@ static void update_render_options(struct mppl_video *p)
 void mppl_video_hdr210_set_owner(struct mppl_video *p, struct vo *vo)
 {
     p->hdr210_vo = vo;
+}
+
+void mppl_video_cb1_frame_submitted(struct mppl_video *p, bool accepted)
+{
+#if HAVE_CB1_ADAPTER
+    cb1_route_submitted(p, accepted);
+#endif
 }
 
 void mppl_video_hdr210_frame_submitted(struct mppl_video *p)

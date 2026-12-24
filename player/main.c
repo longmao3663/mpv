@@ -64,6 +64,9 @@
 #include "misc/thread_tools.h"
 #include "sub/osd.h"
 #include "video/out/vo.h"
+#if HAVE_CB1_ADAPTER
+#include "video/out/gpu_next/cb1/adapter.h"
+#endif
 
 #include "core.h"
 #include "client.h"
@@ -259,6 +262,14 @@ static bool check_locale(void)
 
 struct MPContext *mp_create(void)
 {
+#if HAVE_CB1_ADAPTER
+    // The modified LP/FFmpeg layouts are shared by all rendering paths.
+    // Reject a stale SDK before any codec/render structures are consumed.
+    if (!mp_cb1_stack_abi_supported()) {
+        fprintf(stderr, "CB1 build: loaded FFmpeg/libplacebo/HDR210 ABI mismatch.\n");
+        return NULL;
+    }
+#endif
     if (!check_locale()) {
         // Normally, we never print anything (except if the "terminal" option
         // is enabled), so this is an exception.

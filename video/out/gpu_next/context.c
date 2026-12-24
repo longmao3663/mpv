@@ -26,6 +26,7 @@
 #endif
 
 #include "context.h"
+#include "video.h"
 #include "config.h"
 #include "common/common.h"
 #include "options/m_config.h"
@@ -103,7 +104,13 @@ static bool create_gpu(struct gpu_ctx *ctx, bool probing)
         params.egl_display = eglGetCurrentDisplay();
         params.egl_context = eglGetCurrentContext();
 # endif
-        pl_opengl opengl = pl_opengl_create(ctx->pllog, &params);
+        pl_opengl opengl;
+#if HAVE_CB1_ADAPTER
+        if (gl->es >= 310 && mppl_video_opts_want_cb1(ctx->ra_ctx->global))
+            opengl = pl_opengl_create_with_gles_compute(ctx->pllog, &params);
+        else
+#endif
+            opengl = pl_opengl_create(ctx->pllog, &params);
         if (!opengl)
             return false;
         ctx->gpu = opengl->gpu;
