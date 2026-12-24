@@ -16,9 +16,8 @@ from exact matched CB1 revision and supply equivalent pkg-config fields:
     Name: dvbridge-core
     Description: matched CB1 native rendering core
     Version: 2.4
-    Requires.private: libplacebo libavcodec libavutil glesv2 egl libdrm libva
-    Libs: -L$libdir -ldvbridge_core
-    Libs.private: -ldl -lpthread -lm
+    Requires: libplacebo libavcodec libavutil glesv2 egl libdrm libva
+    Libs: -L$libdir -ldvbridge_core -ldl -lpthread -lm
     Cflags: -I$includedir
 
 Use pkg-config variable syntax for libdir/includedir references. Do not use the

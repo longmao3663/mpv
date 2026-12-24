@@ -384,7 +384,7 @@ if not cb1_opt.disabled()
     if not linux or not features['gpl']
         error('CB1 adapter requires Linux GLES and a GPL build')
     endif
-    cb1_core = dependency('dvbridge-core', required: true, static: true)
+    cb1_core = dependency('dvbridge-core', required: true)
     cb1_deps = [cb1_core, libplacebo, libavcodec, libavutil]
     cb1_probe = cc.run('''
         #include <libplacebo/renderer.h>

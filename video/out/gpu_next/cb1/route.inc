@@ -86,6 +86,37 @@ static void cb1_route_submitted(struct mppl_video *p, bool accepted)
     p->cb1_pending_target = NULL;
 }
 
+// A wrapped GL framebuffer reports a synthetic "fbo" format, not an
+// allocatable texture format. Query the GPU format catalog for an identical
+// fixed-point RGB(A) layout. LP's blit contract additionally requires equal
+// internal_size. Do not quantize to a smaller format or promote missing alpha.
+static pl_fmt cb1_cache_format(pl_gpu gpu, pl_fmt surface)
+{
+    if (!surface || surface->type != PL_FMT_UNORM ||
+        surface->num_components < 3 || surface->num_components > 4)
+        return NULL;
+    const enum pl_fmt_caps need = PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_BLITTABLE;
+    pl_fmt transfer_emulated = NULL;
+    for (int i = 0; i < gpu->num_formats; i++) {
+        pl_fmt fmt = gpu->formats[i];
+        if (fmt->opaque || fmt->type != PL_FMT_UNORM ||
+            fmt->num_components != surface->num_components ||
+            fmt->internal_size != surface->internal_size ||
+            (fmt->caps & need) != need || fmt->num_planes ||
+            memcmp(fmt->component_depth, surface->component_depth,
+                   sizeof(fmt->component_depth)) ||
+            !pl_fmt_is_ordered(fmt))
+            continue;
+        if (!fmt->emulated)
+            return fmt;
+        // Some GL RGB formats emulate host upload only. We never transfer to
+        // host here; actual renderable + blittable texture capabilities apply.
+        if (!transfer_emulated)
+            transfer_emulated = fmt;
+    }
+    return transfer_emulated;
+}
+
 static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
                            const struct pl_frame_mix *mix,
                            const struct pl_frame *native_target,
@@ -148,12 +179,15 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
     }
     if (actual.repr.bits.color_depth <= 0)
         return cb1_reject(p, "actual output bit depth unknown");
+    pl_fmt cache_fmt = cb1_cache_format(p->gpu, output->params.format);
+    if (!cache_fmt)
+        return cb1_reject(p, "no matching UNORM RGB(A) framebuffer cache format");
     // Retain already-resolved bytes for pause/repeat, never run mapping and
     // commit again on the same frame. No color conversion in this copy.
     if (p->cb1_cached && p->cb1_picture_id == frame->frame_id) {
         if (!p->cb1_cache || p->cb1_cache->params.w != output->params.w ||
             p->cb1_cache->params.h != output->params.h ||
-            p->cb1_cache->params.format != output->params.format ||
+            p->cb1_cache->params.format != cache_fmt ||
             p->cb1_flip != actual.planes[0].flipped ||
             !pl_color_space_equal(&p->cb1_surface_color, &actual.color) ||
             !pl_color_repr_equal(&p->cb1_surface_repr, &actual.repr))
@@ -166,8 +200,15 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
         return true;
     }
     p->cb1_cached = false;
+    if (!p->cb1_cache || p->cb1_cache->params.format != cache_fmt)
+        MP_VERBOSE(p, "CB1 framebuffer %s %d/%d/%d/%d bits cache=%s\n",
+                   output->params.format->name,
+                   output->params.format->component_depth[0],
+                   output->params.format->component_depth[1],
+                   output->params.format->component_depth[2],
+                   output->params.format->component_depth[3], cache_fmt->name);
     if (!pl_tex_recreate(p->gpu, &p->cb1_cache, pl_tex_params(
-            .w=output->params.w, .h=output->params.h, .format=output->params.format,
+            .w=output->params.w, .h=output->params.h, .format=cache_fmt,
             .blit_src=true, .blit_dst=true)))
         return cb1_reject(p, "could not reserve same-format encoded redraw cache");
 
