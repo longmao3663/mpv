@@ -435,6 +435,28 @@ if not cb1_opt.disabled()
     features += {'cb1-adapter': true}
 endif
 
+# The Windows renderer uses the matched ABI stack without linking the
+# Linux-only GLES Reference renderer. Native stock builds remain unchanged.
+cb1_native_opt = get_option('cb1-native-stack')
+features += {'cb1-native-stack': false}
+if not cb1_native_opt.disabled()
+    if not win32 or not features['hdr210'] or features['cb1-adapter']
+        error('CB1 native stack requires Windows and HDR210, without the GLES adapter')
+    endif
+    hdr210_cb1_dep = declare_dependency(compile_args: ['-I' + hdr210_headers],
+                                         link_args: [hdr210_library])
+    cb1_native_probe = cc.run('''
+        #include "common/cb1_native_stack_abi.h"
+        int main(void) { return !mp_cb1_native_stack_abi_supported(); }
+    ''', args: ['-I' + meson.project_source_root()],
+         dependencies: [libavcodec, libavutil, libplacebo, hdr210_cb1_dep],
+         name: 'Windows native modified ABI stack')
+    if not cb1_native_probe.compiled() or cb1_native_probe.returncode() != 0
+        error('Windows native modified ABI stack requires matched FFmpeg/libplacebo/HDR210')
+    endif
+    features += {'cb1-native-stack': true}
+endif
+
 mswin_flags = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-DUNICODE',
                '-DCOBJMACROS', '-DINITGUID', '-DNOMINMAX',
                '-D_USE_MATH_DEFINES', '-DWIN32_LEAN_AND_MEAN',

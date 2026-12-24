@@ -67,6 +67,9 @@
 #if HAVE_CB1_ADAPTER
 #include "video/out/gpu_next/cb1/adapter.h"
 #endif
+#if HAVE_CB1_NATIVE_STACK
+#include "common/cb1_native_stack_abi.h"
+#endif
 
 #include "core.h"
 #include "client.h"
@@ -262,6 +265,13 @@ static bool check_locale(void)
 
 struct MPContext *mp_create(void)
 {
+#if HAVE_CB1_NATIVE_STACK
+    if (!mp_cb1_native_stack_abi_supported()) {
+        fprintf(stderr, "Windows native build: loaded FFmpeg/libplacebo/HDR210 ABI mismatch.\n");
+        return NULL;
+    }
+#endif
+
 #if HAVE_CB1_ADAPTER
     // The modified LP/FFmpeg layouts are shared by all rendering paths.
     // Reject a stale SDK before any codec/render structures are consumed.

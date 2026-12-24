@@ -134,3 +134,6 @@ option('hdr210-sdk', type: 'string', value: '', description: 'Path to the libmad
 
 # Local experimental adapter: independent of the stock renderer until presentation wiring is qualified.
 option('cb1-adapter', type: 'feature', value: 'disabled', description: 'Build the matched GPL CB1 GLES Reference adapter (experimental)')
+
+# Windows native D3D11/Vulkan, matched modified libraries; does NOT enable CB1 GLES.
+option('cb1-native-stack', type: 'feature', value: 'disabled', description: 'Require the matched CB1 FFmpeg/libplacebo/HDR210 ABI for Windows native rendering')
