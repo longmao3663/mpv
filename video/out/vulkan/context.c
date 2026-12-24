@@ -436,6 +436,9 @@ bool mppl_create_vulkan(struct mpvk_ctx *vk, struct vulkan_opts *opts,
         .features = {
             .shaderInt16 = true,
             .shaderFloat64 = true,
+            .shaderStorageImageExtendedFormats = true,
+            .shaderStorageImageReadWithoutFormat = true,
+            .shaderStorageImageWriteWithoutFormat = true,
         },
     };
 

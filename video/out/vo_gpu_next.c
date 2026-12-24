@@ -109,11 +109,6 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
     p->target_params = target_params;
     vo->target_params = &p->target_params;
 
-    if (vo->params) {
-        // Augment metadata with the peak detection results
-        vo->has_peak_detect_values = mppl_video_get_hdr_metadata(p->renderer,
-                                                                 &vo->params->color.hdr);
-    }
     mp_mutex_unlock(&vo->params_mutex);
 
     return VO_TRUE;
@@ -126,6 +121,8 @@ static void flip_page(struct vo *vo)
     if (p->frame_pending) {
         if (!pl_swapchain_submit_frame(p->sw))
             MP_ERR(vo, "Failed presenting frame!\n");
+        else
+            mppl_video_hdr210_frame_submitted(p->renderer);
         p->frame_pending = false;
     }
 
@@ -262,6 +259,13 @@ static int control(struct vo *vo, uint32_t request, void *data)
         mppl_video_screenshot(p->renderer, data);
         return true;
 
+    case VOCTRL_GET_HDR210_OUTPUT:
+    case VOCTRL_GET_WINDOWS_DISPLAY:
+    case VOCTRL_GET_PEAK_DETECT:
+    case VOCTRL_GET_HDR210_DIVIDER_X:
+    case VOCTRL_SET_HDR210_DIVIDER_X:
+        return mppl_video_hdr210_control(p->renderer, request, data);
+
     case VOCTRL_EXTERNAL_RESIZE:
         reconfig(vo, NULL);
         return true;
@@ -340,6 +344,7 @@ static int preinit(struct vo *vo)
     p->sw = p->context->swapchain;
 
     p->renderer = mppl_video_init(vo->log, vo->global, p->context);
+    mppl_video_hdr210_set_owner(p->renderer, vo);
     mppl_video_set_osd_source(p->renderer, vo->osd);
     mppl_video_configure_queue(p->renderer, vo);
 

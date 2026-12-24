@@ -67,8 +67,9 @@ fail:
 
 static DISPLAYCONFIG_PATH_INFO *get_path(UINT32 num_paths,
                                          DISPLAYCONFIG_PATH_INFO* paths,
-                                         const wchar_t *device)
+                                         const wchar_t *device, bool unique)
 {
+    DISPLAYCONFIG_PATH_INFO *match = NULL;
     // Search for a path with a matching device name
     for (UINT32 i = 0; i < num_paths; i++) {
         // Send a GET_SOURCE_NAME request
@@ -81,14 +82,18 @@ static DISPLAYCONFIG_PATH_INFO *get_path(UINT32 num_paths,
             }
         };
         if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS)
-            return NULL;
+            continue;
 
-        // Check if the device name matches
-        if (!wcscmp(device, source.viewGdiDeviceName))
-            return &paths[i];
+        if (!wcscmp(device, source.viewGdiDeviceName)) {
+            if (!unique)
+                return &paths[i];
+            if (match)
+                return NULL; // Cloned source with multiple possible targets.
+            match = &paths[i];
+        }
     }
 
-    return NULL;
+    return match;
 }
 
 static double get_refresh_rate_from_mode(DISPLAYCONFIG_MODE_INFO *mode)
@@ -103,6 +108,33 @@ static double get_refresh_rate_from_mode(DISPLAYCONFIG_MODE_INFO *mode)
 
     return ((double)info->vSyncFreq.Numerator) /
            ((double)info->vSyncFreq.Denominator);
+}
+
+bool mp_w32_displayconfig_get_target(const wchar_t *device, struct mp_w32_display_timing *timing)
+{
+    void *ctx = talloc_new(NULL);
+    UINT32 num_paths, num_modes;
+    DISPLAYCONFIG_PATH_INFO *paths;
+    DISPLAYCONFIG_MODE_INFO *modes;
+    *timing = (struct mp_w32_display_timing){0};
+    if (get_config(ctx, &num_paths, &paths, &num_modes, &modes))
+        goto end;
+
+    DISPLAYCONFIG_PATH_INFO *path = get_path(num_paths, paths, device, true);
+    if (!path || path->targetInfo.modeInfoIdx >= num_modes)
+        goto end;
+
+    DISPLAYCONFIG_MODE_INFO *mode = &modes[path->targetInfo.modeInfoIdx];
+    if (mode->infoType != DISPLAYCONFIG_MODE_INFO_TYPE_TARGET)
+        goto end;
+
+    const DISPLAYCONFIG_VIDEO_SIGNAL_INFO *info = &mode->targetMode.targetVideoSignalInfo;
+    timing->width = info->activeSize.cx;
+    timing->height = info->activeSize.cy;
+    timing->refresh_hz = get_refresh_rate_from_mode(mode);
+end:
+    talloc_free(ctx);
+    return timing->width > 0 && timing->height > 0;
 }
 
 double mp_w32_displayconfig_get_refresh_rate(const wchar_t *device)
@@ -120,12 +152,12 @@ double mp_w32_displayconfig_get_refresh_rate(const wchar_t *device)
 
     // Get the path for the specified monitor
     DISPLAYCONFIG_PATH_INFO* path;
-    if (!(path = get_path(num_paths, paths, device)))
+    if (!(path = get_path(num_paths, paths, device, false)))
         goto end;
 
     // Try getting the refresh rate from the mode first. The value in the mode
     // overrides the value in the path.
-    if (path->targetInfo.modeInfoIdx != DISPLAYCONFIG_PATH_MODE_IDX_INVALID)
+    if (path->targetInfo.modeInfoIdx < num_modes)
         freq = get_refresh_rate_from_mode(&modes[path->targetInfo.modeInfoIdx]);
 
     // If the mode didn't contain a valid refresh rate, try the path
@@ -152,7 +184,7 @@ double mp_w32_displayconfig_get_sdr_white_level(const wchar_t *device)
         goto end;
 
     DISPLAYCONFIG_PATH_INFO* path;
-    if (!(path = get_path(num_paths, paths, device)))
+    if (!(path = get_path(num_paths, paths, device, false)))
         goto end;
 
     DISPLAYCONFIG_SDR_WHITE_LEVEL sdr_white_level = {

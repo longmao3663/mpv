@@ -118,6 +118,9 @@ test('timer', timer)
 format = executable('format', files('format.c'), include_directories: incdir, link_with: test_utils)
 test('format', format)
 
+hdr210_dovi = executable('hdr210-dovi', 'hdr210_dovi.c', include_directories: incdir)
+test('hdr210-dovi', hdr210_dovi)
+
 language = executable('language', files('language.c'), include_directories: incdir, link_with: test_utils)
 test('language', language)
 

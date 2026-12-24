@@ -426,6 +426,11 @@ static void mp_seek(MPContext *mpctx, struct seek_params seek)
 
         // allow decoder to drop frames before hrseek_pts
         bool hrseek_framedrop = !hr_seek_very_exact && opts->hr_seek_framedrop;
+        if (mpctx->vo_chain && !mpctx->vo_chain->is_sparse && play_dir > 0 &&
+            !mpctx->hrseek_backstep && !hrseek_framedrop) {
+            mp_output_chain_set_seek_preroll_end(mpctx->vo_chain->filter,
+                mpctx->hrseek_pts - HRSEEK_PTS_TOLERANCE);
+        }
 
         MP_VERBOSE(mpctx, "hr-seek, skipping to %f%s%s\n", mpctx->hrseek_pts,
                    hrseek_framedrop ? "" : " (no framedrop)",

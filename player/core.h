@@ -73,6 +73,8 @@ enum seek_type {
     MPSEEK_CHAPTER,
 };
 
+#define HRSEEK_PTS_TOLERANCE 0.005
+
 enum seek_precision {
     // The following values are numerically sorted by increasing precision
     MPSEEK_DEFAULT = 0,

@@ -111,6 +111,7 @@ local has_completions
 
 local selectable_items
 local selectable_items_lower
+local dimmed_items = {}
 local matches = {}
 local matches_query = { needle = "" }
 local focused_match = 1
@@ -597,7 +598,8 @@ local function get_matches_to_print(terminal)
         local item = ""
         local end_highlight = terminal and terminal_styles.match_end or "{\\1c}"
         local text = selectable_items[matches[i]]
-        local positions = get_match_positions(matches[i])
+        local dimmed = dimmed_items[matches[i]]
+        local positions = dimmed and {} or get_match_positions(matches[i])
 
         if terminal then
             if matches[i] == default_item then
@@ -616,6 +618,11 @@ local function get_matches_to_print(terminal)
                 end
                 end_highlight = item
             end
+        end
+
+        if dimmed then
+            local dim = terminal and terminal_styles.disabled or "{\\1c&H9E9E9E&}"
+            item = item .. dim
         end
 
         local char_positions = utf8_positions(text)
@@ -1433,6 +1440,7 @@ local function search_history()
     searching_history = true
     selectable_items = {}
     selectable_items_lower = {}
+    dimmed_items = {}
     horizontal_offset = 0
 
     for i = 1, #history do
@@ -1925,6 +1933,7 @@ mp.register_script_message("get-input", function (args)
     end
 
     enable_completions()
+    dimmed_items = type(args.dimmed_items) == "table" and args.dimmed_items or {}
 
     if args.items then
         if type(args.items) ~= "table" then

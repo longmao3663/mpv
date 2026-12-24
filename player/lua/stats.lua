@@ -901,7 +901,7 @@ local function append_display_sync(s)
 end
 
 
-local function append_filters(s, prop, prefix)
+local function append_filters(s, prop, prefix, compact_hdr210)
     local length = 0
     local filters = {}
 
@@ -916,8 +916,10 @@ local function append_filters(s, prop, prefix)
         end
 
         local p = {}
-        for _,key in ipairs(sorted_keys(f.params)) do
-            p[#p+1] = key .. "=" .. f.params[key]
+        if not compact_hdr210 or f.name ~= "madvr-hdr210" then
+            for _,key in ipairs(sorted_keys(f.params)) do
+                p[#p+1] = key .. "=" .. f.params[key]
+            end
         end
         if #p > 0 then
             p = " [" .. table.concat(p, " ") .. "]"
@@ -1018,12 +1020,6 @@ local function crop_noop(w, h, r)
 end
 
 
-local function crop_equal(r, ro)
-    return r["crop-x"] == ro["crop-x"] and r["crop-y"] == ro["crop-y"] and
-           r["crop-w"] == ro["crop-w"] and r["crop-h"] == ro["crop-h"]
-end
-
-
 local function append_resolution(s, r, prefix, w_prop, h_prop, video_res)
     if not r then
         return
@@ -1081,6 +1077,30 @@ local function pq_eotf(x)
 end
 
 
+local function append_dynamic_hdr(s, hdr, detection)
+    local indent = o.prefix_sep .. o.prefix_sep
+    if hdr["scene-max-r"] or hdr["scene-max-g"] or
+       hdr["scene-max-b"] or hdr["scene-avg"] then
+        append(s, "", {prefix=detection or "Source HDR10+:"})
+        append(s, format("%.1f / %.1f / %.1f", hdr["scene-max-r"] or 0,
+                         hdr["scene-max-g"] or 0, hdr["scene-max-b"] or 0),
+               {prefix="MaxRGB:", suffix=" cd/m²", nl="", indent=""})
+        append(s, format("%.1f", hdr["scene-avg"] or 0),
+               {prefix="Avg:", suffix=" cd/m²", nl="", indent=indent})
+    end
+
+    if hdr["max-pq-y"] and hdr["avg-pq-y"] then
+        append(s, "", {prefix=detection and "Detected PQ(Y):" or "Source PQ(Y):"})
+        append(s, format("%.2f cd/m² (%.2f%% PQ)", pq_eotf(hdr["max-pq-y"]),
+                         hdr["max-pq-y"] * 100), {prefix="Max:", nl="",
+                         indent=""})
+        append(s, format("%.2f cd/m² (%.2f%% PQ)", pq_eotf(hdr["avg-pq-y"]),
+                         hdr["avg-pq-y"] * 100), {prefix="Avg:", nl="",
+                         indent=indent})
+    end
+end
+
+
 local function append_hdr(s, hdr, video_out)
     if not hdr then
         return
@@ -1091,7 +1111,7 @@ local function append_hdr(s, hdr, video_out)
     end
 
     -- If we are printing video out parameters it is just display, not mastering
-    local display_prefix = video_out and "Display:" or "Mastering display:"
+    local display_prefix = video_out and "Render target:" or "Mastering display:"
 
     local indent = ""
     local has_dml = has(hdr["min-luma"], 0.203) or has(hdr["max-luma"], 203)
@@ -1099,7 +1119,7 @@ local function append_hdr(s, hdr, video_out)
     local has_fall = hdr["max-fall"] and hdr["max-fall"] > 0
 
     if has_dml or has_cll or has_fall then
-        append(s, "", {prefix=video_out and "" or "HDR10:", prefix_sep=video_out and "" or nil})
+        append(s, "", {prefix=video_out and "" or "Source HDR10:", prefix_sep=video_out and "" or nil})
         if has_dml then
             -- libplacebo uses close to zero values as "defined zero"
             hdr["min-luma"] = hdr["min-luma"] <= 1e-6 and 0 or hdr["min-luma"]
@@ -1118,48 +1138,16 @@ local function append_hdr(s, hdr, video_out)
         end
     end
 
-    indent = o.prefix_sep .. o.prefix_sep
-
-    if hdr["scene-max-r"] or hdr["scene-max-g"] or
-       hdr["scene-max-b"] or hdr["scene-avg"] then
-        append(s, "", {prefix="HDR10+:"})
-        append(s, format("%.1f / %.1f / %.1f", hdr["scene-max-r"] or 0,
-                         hdr["scene-max-g"] or 0, hdr["scene-max-b"] or 0),
-               {prefix="MaxRGB:", suffix=" cd/m²", nl="", indent=""})
-        append(s, format("%.1f", hdr["scene-avg"] or 0),
-               {prefix="Avg:", suffix=" cd/m²", nl="", indent=indent})
-    end
-
-    if hdr["max-pq-y"] and hdr["avg-pq-y"] then
-        append(s, "", {prefix="PQ(Y):"})
-        append(s, format("%.2f cd/m² (%.2f%% PQ)", pq_eotf(hdr["max-pq-y"]),
-                         hdr["max-pq-y"] * 100), {prefix="Max:", nl="",
-                         indent=""})
-        append(s, format("%.2f cd/m² (%.2f%% PQ)", pq_eotf(hdr["avg-pq-y"]),
-                         hdr["avg-pq-y"] * 100), {prefix="Avg:", nl="",
-                         indent=indent})
-    end
+    append_dynamic_hdr(s, hdr)
 end
 
 
-local function append_img_params(s, r, ro)
-    if not r then
-        return
-    end
-
-    append_resolution(s, r, "Resolution:", "w", "h", true)
-    if ro and (r["w"] ~= ro["dw"] or r["h"] ~= ro["dh"]) then
-        if ro["crop-w"] and (crop_noop(r["w"], r["h"], ro) or crop_equal(r, ro)) then
-            ro["crop-w"] = nil
-        end
-        append_resolution(s, ro, "Output Resolution:", "dw", "dh")
-    end
-
+local function append_img_params(s, r, resolution)
+    append_resolution(s, r, resolution, "w", "h", true)
     local indent = o.prefix_sep .. o.prefix_sep
-    r = ro or r
-
     local pixel_format = r["hw-pixelformat"] or r["pixelformat"]
     append(s, pixel_format, {prefix="Format:"})
+    append(s, r["component-depth"], {prefix="", suffix=" bit/component", nl="", indent=indent})
     append(s, r["colorlevels"], {prefix="Levels:", nl="", indent=indent})
     if r["chroma-location"] and r["chroma-location"] ~= "unknown" then
         append(s, r["chroma-location"], {prefix="Chroma Loc:", nl="", indent=indent})
@@ -1167,6 +1155,8 @@ local function append_img_params(s, r, ro)
 
     -- Group these together to save vertical space
     append(s, r["colormatrix"], {prefix="Colormatrix:"})
+    append(s, r["primaries"], {prefix="Primaries:", nl="", indent=indent})
+    append(s, r["gamma"], {prefix="Transfer:", nl="", indent=indent})
     if r["prim-red-x"] or r["prim-red-y"] or
        r["prim-green-x"] or r["prim-green-y"] or
        r["prim-blue-x"] or r["prim-blue-y"] or
@@ -1176,13 +1166,8 @@ local function append_img_params(s, r, ro)
                                 r["prim-green-x"] or 0, r["prim-green-y"] or 0,
                                 r["prim-blue-x"] or 0, r["prim-blue-y"] or 0,
                                 r["prim-white-x"] or 0, r["prim-white-y"] or 0),
-            {prefix="Primaries:", nl="", indent=indent})
-        append(s, r["primaries"], {prefix="in", nl="", indent=" ", prefix_sep=" ",
-                                   no_prefix_markup=true})
-    else
-        append(s, r["primaries"], {prefix="Primaries:", nl="", indent=indent})
+            {prefix="Mastering primaries:"})
     end
-    append(s, r["gamma"], {prefix="Transfer:", nl="", indent=indent})
 end
 
 
@@ -1226,7 +1211,11 @@ local function add_video_out(s)
     local av = append_sync(s, "avsync", {prefix="A-V:"})
     append_sync(s, "vo-presentation-delay", {prefix="Presentation:", nl=av and "" or o.nl,
                                              indent=av and o.prefix_sep .. o.prefix_sep})
-    append_fps(s, "display-fps", "estimated-display-fps")
+    local display = mp.get_property_native("windows-active-display")
+    local out = mp.get_property_native("hdr210-output") or {}
+    if not display and not out["buffer-width"] then
+        append_fps(s, "display-fps", "estimated-display-fps")
+    end
     if append_property(s, "decoder-frame-drop-count",
                        {prefix="Dropped Frames:", suffix=" (decoder)"}) then
         append_property(s, "frame-drop-count", {suffix=" (output)", nl="", indent=""})
@@ -1238,41 +1227,63 @@ local function add_video_out(s)
         append_property(s, "deinterlace", {prefix="Deinterlacing:"})
     end
 
-    local scale = nil
-    if not mp.get_property_native("fullscreen") then
-        scale = get_property_cached("current-window-scale")
+    local mode = ({
+        native = "mpv native", hdr210 = "HDR210 single", split = "mpv + HDR210 split",
+        passthrough = "HDR10 passthrough",
+    })[out["view-mode"]]
+    append(s, mode, {prefix="Playback:"})
+    if out.mapped then
+        append_resolution(s, {w=out["work-width"], h=out["work-height"]}, "HDR210 mapping work:")
+        append_resolution(s, {w=out["filter-width"], h=out["filter-height"]}, "HDR210 filter texture:")
+        local indent = o.prefix_sep
+        append(s, out["filter-format"], {prefix="", nl="", indent=indent})
+        append(s, out["filter-bpc"], {prefix="", suffix=" bit/component", nl="", indent=indent})
+        append(s, out["mapping-primaries"], {prefix="", nl="", indent=indent})
+        append(s, out["filter-transfer"], {prefix="", nl="", indent=indent})
+        if out["view-mode"] == "split" then
+            append(s, out["native-primaries"], {prefix="mpv side render target:"})
+            append(s, out["native-transfer"], {prefix="", nl="", indent=indent})
+        end
     end
-
-    local od = mp.get_property_native("osd-dimensions")
-    local rt = mp.get_property_native("video-target-params")
-    local r = rt or {}
-
-    -- Add window scale
-    r["s"] = scale
-    r["crop-x"] = od["ml"]
-    r["crop-y"] = od["mt"]
-    r["crop-w"] = od["w"] - od["ml"] - od["mr"]
-    r["crop-h"] = od["h"] - od["mt"] - od["mb"]
-
-    if not rt then
-        r["w"] = r["crop-w"]
-        r["h"] = r["crop-h"]
-        append_resolution(s, r, "Resolution:", "w", "h", true)
-        return
+    if out["buffer-width"] then
+        local indent = o.prefix_sep
+        append_resolution(s, {w=out["buffer-width"], h=out["buffer-height"]}, "App swap chain:")
+        append(s, out["swapchain-format-name"], {prefix="", nl="", indent=indent})
+        append(s, out["swapchain-bpc"], {prefix="", suffix=" bpc", nl="", indent=indent})
+        if out["effective-bits"] and out["effective-bits"] > 0 and
+           out["effective-bits"] ~= out["swapchain-bpc"] then
+            append(s, out["effective-bits"], {prefix="", suffix=" bit quantized", nl="", indent=indent})
+        end
+        append(s, out["swapchain-primaries"], {prefix="", nl="", indent=indent})
+        append(s, out["swapchain-transfer"], {prefix="", nl="", indent=indent})
+        local level = ({[1]="limited", [2]="full"})[out["effective-levels"]]
+        append(s, level, {prefix="", nl="", indent=indent})
     end
-
-    append_img_params(s, r)
-    append_hdr(s, r, true)
+    local target = mp.get_property_native("video-target-params")
+    if out["buffer-width"] then
+        append_resolution(s, {w=out["video-area-width"], h=out["video-area-height"]}, "Video area:")
+    elseif target then
+        append_img_params(s, target, "Render area:")
+        append_hdr(s, target, true)
+    end
+    if display then
+        local indent = o.prefix_sep
+        local timing = display.width and display.height and format("%d x %d", display.width, display.height)
+        if display["refresh-hz"] then
+            local hz = format("%.3f Hz", display["refresh-hz"])
+            timing = timing and (timing .. " @ " .. hz) or hz
+        end
+        append(s, timing or "", {prefix="Windows active display:"})
+        append(s, display.bpc, {prefix="", suffix=" bpc", nl="", indent=indent})
+        append(s, display.primaries, {prefix="", nl="", indent=indent})
+        append(s, display.transfer, {prefix="", nl="", indent=indent})
+    end
 end
 
 
 local function add_video(s)
-    local r = mp.get_property_native("video-params")
-    local ro = mp.get_property_native("video-out-params")
-    -- in case of e.g. lavfi-complex there can be no input video, only output
-    if not r then
-        r = ro
-    end
+    local source = mp.get_property_native("video-params")
+    local r = source or mp.get_property_native("video-out-params")
     if not r then
         return
     end
@@ -1331,10 +1342,17 @@ local function add_video(s)
     if mp.get_property_native("current-tracks/video/image") == false then
         append_fps(s, "container-fps", "estimated-vf-fps")
     end
-    append_img_params(s, r, ro)
-    append_hdr(s, ro)
+    append_img_params(s, r, source and "Input resolution:" or "VO input resolution:")
+    if source then
+        append_hdr(s, source)
+    end
+    local detected = mp.get_property_native("video-peak-detect")
+    if detected then
+        local label = detected.scope == "split-native" and "mpv split detection:" or "mpv detection:"
+        append_dynamic_hdr(s, detected, label)
+    end
     append_property(s, "video-bitrate", {prefix="Bitrate:"})
-    append_filters(s, "vf", "Filters:")
+    append_filters(s, "vf", "Filters:", true)
 end
 
 
@@ -1453,8 +1471,8 @@ local function default_stats()
     local stats = {}
     add_header(stats)
     add_file(stats, true, false)
-    add_video_out(stats)
     add_video(stats)
+    add_video_out(stats)
     add_audio(stats)
     return finalize_page({}, stats, false)
 end

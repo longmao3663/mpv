@@ -34,6 +34,7 @@
 #include "options/m_config.h"
 #include "options/options.h"
 #include "osdep/threads.h"
+#include "osdep/timer.h"
 #include "misc/bstr.h"
 #include "common/av_common.h"
 #include "common/codecs.h"
@@ -196,6 +197,7 @@ struct hwdec_info {
 };
 
 typedef struct lavc_ctx {
+    bool hdr210_input_timing;
     struct mp_log *log;
     struct m_config_cache *opts_cache;
     struct vd_lavc_params *opts;
@@ -1331,9 +1333,11 @@ static int decode_frame(struct mp_filter *vd)
 
     ctx->hwdec_fail_count = 0;
 
+    mpi->dolby_vision_profile = ctx->codec->dv_profile;
     mpi->pts = mp_pts_from_av(ctx->pic->pts, &ctx->codec_timebase);
     mpi->dts = mp_pts_from_av(ctx->pic->pkt_dts, &ctx->codec_timebase);
     mpi->pkt_duration = mp_pts_from_av(ctx->pic->duration, &ctx->codec_timebase);
+    mpi->pkt_timebase = MPMAX(ctx->codec->timestamp_step, av_q2d(ctx->codec_timebase));
 
     av_frame_unref(ctx->pic);
 
@@ -1391,7 +1395,12 @@ static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
         return AVERROR_UNKNOWN;
 
     if (ctx->use_hwdec && ctx->hwdec.copying && res->hwctx) {
+        bool timing = ctx->hdr210_input_timing && res->imgfmt == IMGFMT_VAAPI;
+        int64_t start = timing ? mp_time_ns() : 0;
         struct mp_image *sw = mp_image_hw_download(res, ctx->hwdec_swpool);
+        if (timing)
+            MP_INFO(vd, "HDR210 input timing: decoder-download vaapi pts=%.6f cpu_ms=%.3f ok=%d\n",
+                    res->pts, (mp_time_ns() - start) / 1e6, !!sw);
         mp_image_unrefp(&res);
         res = sw;
         if (!res) {
@@ -1511,6 +1520,7 @@ static struct mp_decoder *create(struct mp_filter *parent,
     vd->log = mp_log_new(vd, parent->log, NULL);
 
     vd_ffmpeg_ctx *ctx = vd->priv;
+    ctx->hdr210_input_timing = !!getenv("MPV_HDR210_INPUT_TIMING");
     ctx->log = vd->log;
     ctx->opts_cache = m_config_cache_alloc(ctx, vd->global, &vd_lavc_conf);
     ctx->opts = ctx->opts_cache->opts;

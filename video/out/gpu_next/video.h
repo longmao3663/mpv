@@ -82,3 +82,9 @@ void mppl_video_reset(struct mppl_video *p);
 void mppl_video_flush(struct mppl_video *p);
 void mppl_video_perfdata(struct mppl_video *p, struct voctrl_performance_data *perf);
 void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args);
+
+// Attach the native VO's HDR210 presentation/telemetry to this renderer.
+// Library rendering contexts do not expose the native HDR210 swapchain.
+void mppl_video_hdr210_set_owner(struct mppl_video *p, struct vo *vo);
+void mppl_video_hdr210_frame_submitted(struct mppl_video *p);
+int mppl_video_hdr210_control(struct mppl_video *p, uint32_t request, void *data);

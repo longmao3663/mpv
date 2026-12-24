@@ -147,6 +147,8 @@ struct mp_codec_params {
 
     // Timestamp granularity for converting double<->rational timestamps.
     int native_tb_num, native_tb_den;
+    // Source timestamp granularity in seconds, when the demuxer knows it.
+    double timestamp_step;
 
     // Used by an obscure bug workaround mechanism. As an exception to the usual
     // rules, demuxers are allowed to set this after adding the sh_stream, but

@@ -82,6 +82,9 @@ const struct m_obj_list af_obj_list = {
 // --vf option
 
 const struct mp_user_filter_entry *vf_list[] = {
+#if HAVE_HDR210
+    &vf_madvr_hdr210,
+#endif
     &vf_format,
     &vf_lavfi,
     &vf_lavfi_bridge,

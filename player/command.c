@@ -2571,13 +2571,16 @@ static int property_imgparams(const struct mp_image_params *p, int action, void 
     int d_w, d_h;
     mp_image_params_get_dsize(p, &d_w, &d_h);
 
-    int bpp = 0;
+    int bpp = 0, bpc = 0;
     enum pl_alpha_mode alpha = p->repr.alpha;
     int fmt = p->hw_subfmt ? p->hw_subfmt : p->imgfmt;
     if (fmt) {
         struct mp_imgfmt_desc desc = mp_imgfmt_get_desc(fmt);
         for (int i = 0; i < desc.num_planes; i++)
             bpp += desc.bpp[i] >> (desc.xs[i] + desc.ys[i]);
+
+        if (desc.flags & MP_IMGFLAG_HAS_COMPS)
+            bpc = desc.comps[0].size - abs(desc.comps[0].pad);
 
         // If PL_ALPHA_NONE is supported, use it directly, unless in auto mode.
         if ((desc.flags & MP_IMGFLAG_ALPHA) && alpha == PL_ALPHA_UNKNOWN)
@@ -2602,6 +2605,7 @@ static int property_imgparams(const struct mp_image_params *p, int action, void 
                             .unavailable = !p->hw_subfmt},
         {"average-bpp",     SUB_PROP_INT(bpp),
                             .unavailable = !bpp},
+        {"component-depth", SUB_PROP_INT(bpc), .unavailable = !bpc},
         {"w",               SUB_PROP_INT(p->w)},
         {"h",               SUB_PROP_INT(p->h)},
         {"dw",              SUB_PROP_INT(d_w)},
@@ -3276,6 +3280,134 @@ static int mp_property_mouse_pos(void *ctx, struct m_property *prop,
         {0}
     };
 
+    return m_property_read_sub(props, action, arg);
+}
+
+static int mp_property_hdr210_divider_x(void *ctx, struct m_property *prop,
+                                       int action, void *arg)
+{
+    MPContext *mpctx = ctx;
+    if (action == M_PROPERTY_GET_TYPE) {
+        *(struct m_option *)arg = (struct m_option){.type = CONF_TYPE_INT};
+        return M_PROPERTY_OK;
+    }
+    if (action != M_PROPERTY_GET && action != M_PROPERTY_SET)
+        return M_PROPERTY_NOT_IMPLEMENTED;
+    if (!mpctx->video_out)
+        return M_PROPERTY_UNAVAILABLE;
+    int request = action == M_PROPERTY_GET ? VOCTRL_GET_HDR210_DIVIDER_X
+                                           : VOCTRL_SET_HDR210_DIVIDER_X;
+    return vo_control(mpctx->video_out, request, arg) == VO_TRUE
+         ? M_PROPERTY_OK : M_PROPERTY_UNAVAILABLE;
+}
+
+static int mp_property_video_peak_detect(void *ctx, struct m_property *prop,
+                                         int action, void *arg)
+{
+    MPContext *mpctx = ctx;
+    int valid = m_property_read_sub_validate(ctx, prop, action, arg);
+    if (valid != M_PROPERTY_VALID)
+        return valid;
+
+    struct vo_peak_detect peak;
+    if (!mpctx->video_out ||
+        vo_control(mpctx->video_out, VOCTRL_GET_PEAK_DETECT, &peak) != VO_TRUE)
+        return M_PROPERTY_UNAVAILABLE;
+
+    const struct pl_hdr_metadata *hdr = &peak.hdr;
+    bool has_y = pl_hdr_metadata_contains(hdr, PL_HDR_METADATA_CIE_Y);
+    struct m_sub_property props[] = {
+        {"scope",       SUB_PROP_STR(peak.split ? "split-native" : "native")},
+        {"scene-max-r", SUB_PROP_FLOAT(hdr->scene_max[0])},
+        {"scene-max-g", SUB_PROP_FLOAT(hdr->scene_max[1])},
+        {"scene-max-b", SUB_PROP_FLOAT(hdr->scene_max[2])},
+        {"scene-avg",   SUB_PROP_FLOAT(hdr->scene_avg)},
+        {"max-pq-y",    SUB_PROP_FLOAT(hdr->max_pq_y), .unavailable = !has_y},
+        {"avg-pq-y",    SUB_PROP_FLOAT(hdr->avg_pq_y), .unavailable = !has_y},
+        {0}
+    };
+    return m_property_read_sub(props, action, arg);
+}
+
+static int mp_property_windows_active_display(void *ctx, struct m_property *prop,
+                                              int action, void *arg)
+{
+    MPContext *mpctx = ctx;
+    struct vo_windows_display display;
+    if (!mpctx->video_out ||
+        vo_control(mpctx->video_out, VOCTRL_GET_WINDOWS_DISPLAY, &display) != VO_TRUE)
+        return M_PROPERTY_UNAVAILABLE;
+
+    struct m_sub_property props[] = {
+        {"width", SUB_PROP_INT(display.width), .unavailable = !display.width},
+        {"height", SUB_PROP_INT(display.height), .unavailable = !display.height},
+        {"refresh-hz", SUB_PROP_DOUBLE(display.refresh_hz), .unavailable = !display.refresh_hz},
+        {"bpc", SUB_PROP_INT(display.bpc), .unavailable = !display.bpc},
+        {"dxgi-color-space", SUB_PROP_INT(display.dxgi_csp)},
+        {"primaries", SUB_PROP_STR(m_opt_choice_str(pl_csp_prim_names, display.primaries)),
+                      .unavailable = display.primaries == PL_COLOR_PRIM_UNKNOWN},
+        {"transfer", SUB_PROP_STR(m_opt_choice_str(pl_csp_trc_names, display.transfer)),
+                     .unavailable = display.transfer == PL_COLOR_TRC_UNKNOWN},
+        {0}
+    };
+    return m_property_read_sub(props, action, arg);
+}
+
+static int mp_property_hdr210_output(void *ctx, struct m_property *prop,
+                                     int action, void *arg)
+{
+    MPContext *mpctx = ctx;
+    struct vo_hdr210_output output;
+    if (!mpctx->video_out ||
+        vo_control(mpctx->video_out, VOCTRL_GET_HDR210_OUTPUT, &output) != VO_TRUE)
+        return M_PROPERTY_UNAVAILABLE;
+    struct m_sub_property props[] = {
+        {"dxgi-format", SUB_PROP_INT(output.format)},
+        {"swapchain-color-space", SUB_PROP_INT(output.swapchain_csp)},
+        {"swapchain-bpc", SUB_PROP_INT(output.swapchain_bpc)},
+        {"buffer-width", SUB_PROP_INT(output.buffer_w), .unavailable = !output.buffer_w},
+        {"buffer-height", SUB_PROP_INT(output.buffer_h), .unavailable = !output.buffer_h},
+        {"video-area-width", SUB_PROP_INT(output.video_w), .unavailable = !output.video_w},
+        {"video-area-height", SUB_PROP_INT(output.video_h), .unavailable = !output.video_h},
+        {"work-width", SUB_PROP_INT(output.work_w), .unavailable = !output.work_w},
+        {"work-height", SUB_PROP_INT(output.work_h), .unavailable = !output.work_h},
+        {"filter-width", SUB_PROP_INT(output.filter_w), .unavailable = !output.filter_w},
+        {"filter-height", SUB_PROP_INT(output.filter_h), .unavailable = !output.filter_h},
+        {"filter-bpc", SUB_PROP_INT(output.filter_bpc), .unavailable = !output.filter_bpc},
+        {"view-mode", SUB_PROP_STR(output.view_mode), .unavailable = !output.view_mode},
+        {"swapchain-format-name", SUB_PROP_STR(output.swapchain_format), .unavailable = !output.swapchain_format},
+        {"swapchain-primaries", SUB_PROP_STR(output.swapchain_primaries), .unavailable = !output.swapchain_primaries},
+        {"swapchain-transfer", SUB_PROP_STR(output.swapchain_transfer), .unavailable = !output.swapchain_transfer},
+        {"filter-format", SUB_PROP_STR(mp_imgfmt_to_name(output.filter_imgfmt)),
+                          .unavailable = !output.filter_imgfmt},
+        {"filter-transfer", SUB_PROP_STR(output.filter_transfer), .unavailable = !output.filter_transfer},
+        {"monitor-bpc", SUB_PROP_INT(output.monitor_bpc)},
+        {"monitor-color-space", SUB_PROP_INT(output.monitor_csp)},
+        {"requested-bits", SUB_PROP_INT(output.requested_bits)},
+        {"effective-bits", SUB_PROP_INT(output.effective_bits)},
+        {"requested-levels", SUB_PROP_INT(output.requested_levels)},
+        {"effective-levels", SUB_PROP_INT(output.effective_levels)},
+        {"mapped", SUB_PROP_BOOL(output.mapped)},
+        {"gamma-applied", SUB_PROP_BOOL(output.gamma_applied)},
+        {"gamma-failed", SUB_PROP_BOOL(output.gamma_failed)},
+        {"gamma-curve", SUB_PROP_STR(output.gamma_curve), .unavailable = !output.gamma_curve},
+        {"gamma-target", SUB_PROP_FLOAT(output.gamma_target), .unavailable = !output.gamma_target},
+        {"smooth-motion-applied", SUB_PROP_BOOL(output.smooth_motion_applied)},
+        {"direct-pq", SUB_PROP_BOOL(output.direct_pq)},
+        {"hdr-requested", SUB_PROP_BOOL(output.hdr_requested)},
+        {"hdr10-capable", SUB_PROP_BOOL(output.hdr10_capable)},
+        {"processing-path", SUB_PROP_STR(output.processing_path)},
+        {"signal-fallback", SUB_PROP_STR(output.signal_fallback)},
+        {"metadata-state", SUB_PROP_STR(output.metadata_state)},
+        {"metadata-mastering-peak", SUB_PROP_INT(output.metadata_peak)},
+        {"metadata-max-cll", SUB_PROP_INT(output.metadata_cll)},
+        {"metadata-max-fall", SUB_PROP_INT(output.metadata_fall)},
+        {"mapping-primaries", SUB_PROP_STR(output.mapping_primaries), .unavailable = !output.mapping_primaries},
+        {"native-primaries", SUB_PROP_STR(output.native_primaries), .unavailable = !output.native_primaries},
+        {"native-transfer", SUB_PROP_STR(output.native_transfer), .unavailable = !output.native_transfer},
+        {"native-peak", SUB_PROP_FLOAT(output.native_peak), .unavailable = !output.native_peak},
+        {0}
+    };
     return m_property_read_sub(props, action, arg);
 }
 
@@ -4815,6 +4947,9 @@ static const struct m_property mp_properties_base[] = {
 
     // Video
     {"video-target-params", mp_property_tgt_imgparams},
+    {"video-peak-detect", mp_property_video_peak_detect},
+    {"hdr210-output", mp_property_hdr210_output},
+    {"windows-active-display", mp_property_windows_active_display},
     {"video-out-params", mp_property_vo_imgparams},
     {"video-dec-params", mp_property_dec_imgparams},
     {"video-params", mp_property_vd_imgparams},
@@ -4852,6 +4987,7 @@ static const struct m_property mp_properties_base[] = {
     {"term-clip-cc", mp_property_term_clip},
 
     {"mouse-pos", mp_property_mouse_pos},
+    {"hdr210-demo-divider-x", mp_property_hdr210_divider_x},
     {"touch-pos", mp_property_touch_pos},
     {"tablet-pos", mp_property_tablet_pos},
     {"dropped-files", mp_property_dropped_files},
@@ -4971,9 +5107,9 @@ static const char *const *const mp_event_property_change[] = {
       "decoder-frame-drop-count", "frame-drop-count", "video-frame-info",
       "vf-metadata", "af-metadata", "sub-start", "sub-end", "secondary-sub-start",
       "secondary-sub-end", "sub-lines", "secondary-sub-lines", "video-out-params",
-      "video-dec-params", "video-params", "deinterlace-active", "video-target-params"),
+      "video-dec-params", "video-params", "deinterlace-active", "video-target-params", "video-peak-detect"),
     E(MP_EVENT_DURATION_UPDATE, "duration"),
-    E(MPV_EVENT_VIDEO_RECONFIG, "video-out-params", "video-params",
+    E(MPV_EVENT_VIDEO_RECONFIG, "video-out-params", "video-params", "video-peak-detect",
       "video-format", "video-codec", "video-bitrate", "dwidth", "dheight",
       "width", "height", "container-fps", "aspect", "aspect-name", "vo-configured", "current-vo",
       "video-dec-params", "osd-dimensions", "hwdec", "hwdec-current", "hwdec-interop",

@@ -1,0 +1,6 @@
+[wrap-git]
+directory = cinema-civetweb
+url = https://github.com/civetweb/civetweb.git
+revision = d7ba35bbb649209c66e582d5a0244ba988a15159
+depth = 1
+patch_directory = cinema-civetweb

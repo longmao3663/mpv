@@ -45,6 +45,10 @@ struct mp_vaapi_ctx {
 int                      va_get_colorspace_flag(enum pl_color_system csp);
 
 struct mp_vaapi_ctx *    va_initialize(VADisplay *display, struct mp_log *plog, bool probing);
+#if HAVE_VAAPI_DRM
+struct mp_vaapi_ctx *va_initialize_drm_device(const char *path, struct mp_log *log,
+                                             bool probing);
+#endif
 void                     va_destroy(struct mp_vaapi_ctx *ctx);
 
 VASurfaceID va_surface_id(struct mp_image *mpi);

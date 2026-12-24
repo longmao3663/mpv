@@ -60,10 +60,6 @@ static const struct d3d11_format *d3d11_format_for_imgfmt(int imgfmt)
     return NULL;
 }
 
-struct d3d11va_opts {
-    bool zero_copy;
-};
-
 #define OPT_BASE_STRUCT struct d3d11va_opts
 const struct m_sub_options d3d11va_conf = {
     .opts = (const struct m_option[]) {
@@ -204,9 +200,12 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
     if (o->opts->zero_copy)
         return 0;
 
-    // Minimal alignment requirement for NV12 and P010
-    mapper->dst_params.w = MP_ALIGN_UP(mapper->dst_params.w, 2);
-    mapper->dst_params.h = MP_ALIGN_UP(mapper->dst_params.h, 2);
+    // Only the semiplanar 4:2:0 textures require even dimensions. Packed RGB
+    // frames from hardware filters can have an unpadded, odd-sized texture.
+    if (p->num_planes == 2) {
+        mapper->dst_params.w = MP_ALIGN_UP(mapper->dst_params.w, 2);
+        mapper->dst_params.h = MP_ALIGN_UP(mapper->dst_params.h, 2);
+    }
 
     struct mp_image layout = {0};
     mp_image_set_params(&layout, &mapper->dst_params);
@@ -252,8 +251,11 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
     ID3D11Texture2D_GetDesc(tex, &desc2d);
 
     if (p->copy_tex) {
-        mp_require(desc2d.Width >= mapper->dst_params.w &&
-                   desc2d.Height >= mapper->dst_params.h);
+        if (desc2d.Width < mapper->dst_params.w || desc2d.Height < mapper->dst_params.h) {
+            MP_ERR(mapper, "D3D11 source texture %ux%u is smaller than copy region %dx%d.\n",
+                   desc2d.Width, desc2d.Height, mapper->dst_params.w, mapper->dst_params.h);
+            return -1;
+        }
         ID3D11DeviceContext1_CopySubresourceRegion1(p->ctx,
             (ID3D11Resource *)p->copy_tex, 0, 0, 0, 0,
             (ID3D11Resource *)tex, subresource, (&(D3D11_BOX) {

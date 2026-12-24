@@ -1119,6 +1119,7 @@ struct pl_color_space mp_dxgi_desc_to_color_space(const DXGI_OUTPUT_DESC1 *desc)
 
     switch (desc->ColorSpace) {
         case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709:
+        case DXGI_COLOR_SPACE_RGB_STUDIO_G22_NONE_P709:
             ret.primaries = PL_COLOR_PRIM_BT_709;
             ret.transfer = PL_COLOR_TRC_SRGB;
             break;
@@ -1127,10 +1128,14 @@ struct pl_color_space mp_dxgi_desc_to_color_space(const DXGI_OUTPUT_DESC1 *desc)
             ret.transfer = PL_COLOR_TRC_SCRGB;
             break;
         case DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020:
+        case DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020:
+        case DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020:
+        case DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020:
             ret.primaries = PL_COLOR_PRIM_BT_2020;
             ret.transfer = PL_COLOR_TRC_PQ;
             break;
         case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020:
+        case DXGI_COLOR_SPACE_RGB_STUDIO_G22_NONE_P2020:
             ret.primaries = PL_COLOR_PRIM_BT_2020;
             ret.transfer = PL_COLOR_TRC_SRGB;
             break;

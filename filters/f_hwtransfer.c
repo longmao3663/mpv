@@ -3,6 +3,7 @@
 #include <libavutil/mem.h>
 #include <libavutil/pixdesc.h>
 
+#include "osdep/timer.h"
 #include "video/fmt-conversion.h"
 #include "video/hwdec.h"
 #include "video/mp_image.h"
@@ -23,6 +24,7 @@ struct priv {
     int last_source_fmt;
     int last_hw_output_fmt;
     int last_hw_input_fmt;
+    bool hdr210_input_timing;
 
     // Hardware wrapper format, e.g. IMGFMT_VAAPI.
     int hw_imgfmt;
@@ -258,10 +260,16 @@ static void hwupload_process(struct mp_filter *f)
         }
     }
 
+    bool timing = p->hdr210_input_timing && p->hw_imgfmt == IMGFMT_VULKAN;
+    int64_t start = timing ? mp_time_ns() : 0;
     if (map_images)
         dst = mp_av_pool_image_hw_map(p->hw_pool, src);
     else
         dst = mp_av_pool_image_hw_upload(p->hw_pool, src);
+    if (timing)
+        MP_INFO(f, "HDR210 input timing: %s %s pts=%.6f cpu_ms=%.3f ok=%d\n",
+                map_images ? "map-default" : "upload", mp_imgfmt_to_name(src->imgfmt),
+                src->pts, (mp_time_ns() - start) / 1e6, !!dst);
     if (!dst)
         goto error;
 
@@ -576,6 +584,7 @@ struct mp_hwupload mp_hwupload_create(struct mp_filter *parent, int hw_imgfmt,
         return u;
 
     struct priv *p = f->priv;
+    p->hdr210_input_timing = !!getenv("MPV_HDR210_INPUT_TIMING");
     mp_filter_add_pin(f, MP_PIN_IN, "in");
     mp_filter_add_pin(f, MP_PIN_OUT, "out");
 
@@ -642,7 +651,12 @@ static void hwdownload_process(struct mp_filter *f)
     if (!src->hwctx)
         goto passthrough;
 
+    bool timing = d->hdr210_input_timing && src->imgfmt == IMGFMT_VAAPI;
+    int64_t start = timing ? mp_time_ns() : 0;
     struct mp_image *dst = mp_image_hw_download(src, d->pool);
+    if (timing)
+        MP_INFO(f, "HDR210 input timing: filter-download vaapi pts=%.6f cpu_ms=%.3f ok=%d\n",
+                src->pts, (mp_time_ns() - start) / 1e6, !!dst);
     if (!dst) {
         MP_ERR(f, "Could not copy hardware frame to CPU memory.\n");
         goto passthrough;
@@ -672,6 +686,7 @@ struct mp_hwdownload *mp_hwdownload_create(struct mp_filter *parent)
 
     d->f = f;
     d->pool = mp_image_pool_new(d);
+    d->hdr210_input_timing = !!getenv("MPV_HDR210_INPUT_TIMING");
 
     mp_filter_add_pin(f, MP_PIN_IN, "in");
     mp_filter_add_pin(f, MP_PIN_OUT, "out");

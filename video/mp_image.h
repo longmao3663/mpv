@@ -47,6 +47,7 @@ struct mp_image_params {
     enum mp_imgfmt hw_subfmt;   // underlying format for some hwaccel pixfmts
     int w, h;                   // image dimensions
     int p_w, p_h;               // define pixel aspect ratio (undefined: 0/0)
+    int hdr210_display_w, hdr210_display_h; // Preserve source display size after HDR210 resampling.
     bool force_window;          // fake image created by handle_force_window
     struct pl_color_space color;
     struct pl_color_repr repr;
@@ -84,6 +85,12 @@ struct mp_image_params {
  *   is used to ensure that other references do not see any changes to the
  *   image data. mp_image_make_writeable() will do that copy if required.
  */
+enum mp_hdr210_presentation {
+    MP_HDR210_PRESENT_LEGACY,
+    MP_HDR210_PRESENT_DISPLAY,
+    MP_HDR210_PRESENT_SDR_REFERENCE,
+};
+
 typedef struct mp_image {
     int w, h;  // visible dimensions (redundant with params.w/h)
 
@@ -104,6 +111,7 @@ typedef struct mp_image {
     double pts;
     /* only after decoder */
     double dts, pkt_duration;
+    double pkt_timebase;
     /* container reported FPS; can be incorrect, or 0 if unknown */
     double nominal_fps;
     /* for private use */
@@ -124,6 +132,9 @@ typedef struct mp_image {
     struct AVBufferRef *a53_cc;
     // Dolby Vision metadata, if any
     struct AVBufferRef *dovi;
+    int dolby_vision_profile;
+    // Original HDR10 static side data, before color-space inference.
+    struct pl_hdr_metadata hdr10_static;
     // Film grain data, if any
     struct AVBufferRef *film_grain;
     // Other side data we don't care about.
@@ -131,6 +142,18 @@ typedef struct mp_image {
     int num_ff_side_data;
     // Optional decoded enhancement-layer frame
     struct mp_image *enhancement_layer;
+    // HDR210 comparison result for this exact source frame. A generation
+    // without a result signals that comparison must fall back to this frame.
+    struct mp_image *hdr210_compare;
+    uint64_t hdr210_generation;
+    uint64_t hdr210_sequence;
+    bool hdr210_finalstep, hdr210_pq_encoded;
+    enum pl_color_primaries hdr210_mapping_primaries;
+    float hdr210_sdr_peak;
+    int hdr210_work_w, hdr210_work_h;
+    int hdr210_presentation;
+    bool hdr210_presentation_limited;
+    int hdr210_smooth_motion;
 } mp_image_t;
 
 struct mp_ff_side_data {
@@ -191,8 +214,7 @@ bool mp_image_params_equal(const struct mp_image_params *p1,
 bool mp_image_params_static_equal(const struct mp_image_params *p1,
                                   const struct mp_image_params *p2);
 void mp_image_params_update_dynamic(struct mp_image_params *dst,
-                                    const struct mp_image_params *src,
-                                    bool has_peak_detect_values);
+                                    const struct mp_image_params *src);
 void mp_image_params_restore_dovi_mapping(struct mp_image_params *params);
 
 void mp_image_params_get_dsize(const struct mp_image_params *p,

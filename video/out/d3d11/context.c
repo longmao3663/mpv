@@ -16,16 +16,21 @@
  */
 
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "common/msg.h"
 #include "options/m_config.h"
+#include "osdep/io.h"
 #include "osdep/timer.h"
 #include "osdep/windows_utils.h"
 
 #include "video/out/gpu/context.h"
+#include "video/mp_image.h"
 #include "video/out/gpu/d3d11_helpers.h"
 #include "video/out/gpu/spirv.h"
 #include "video/out/w32_common.h"
+#include "video/out/win32/displayconfig.h"
 #include "context.h"
 #include "ra_d3d11.h"
 
@@ -123,6 +128,12 @@ struct priv {
     IDXGISwapChain *swapchain;
     struct pl_color_space swapchain_csp;
     BOOL fullscreen_state;
+    bool trace_present_timing;
+    FILE *backbuffer_audit;
+    ID3D11Texture2D *backbuffer_staging;
+    D3D11_TEXTURE2D_DESC backbuffer_desc;
+    unsigned backbuffer_frames;
+    double backbuffer_last_pts;
 
     int64_t perf_freq;
     unsigned last_sync_refresh_count;
@@ -282,13 +293,97 @@ static int64_t qpc_ns_now(struct ra_swapchain *sw)
     return qpc_to_ns(sw, perf_count.QuadPart);
 }
 
+static bool audit_backbuffer(struct ra_swapchain *sw)
+{
+    struct priv *p = sw->priv;
+    struct mp_image *frame = vo_get_current_frame(sw->ctx->vo);
+    if (!frame)
+        return false;
+    double pts = frame->pts;
+    talloc_free(frame);
+    if (p->backbuffer_frames && p->backbuffer_last_pts == pts)
+        return false;
+
+    ID3D11Texture2D *image = NULL;
+    ID3D11DeviceContext *ctx = NULL;
+    HRESULT hr = IDXGISwapChain_GetBuffer(p->swapchain, 0, &IID_ID3D11Texture2D,
+                                         (void **)&image);
+    if (FAILED(hr))
+        goto fail;
+    D3D11_TEXTURE2D_DESC desc;
+    ID3D11Texture2D_GetDesc(image, &desc);
+    if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+        desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM &&
+        desc.Format != DXGI_FORMAT_R10G10B10A2_UNORM)
+    {
+        hr = E_NOTIMPL;
+        goto fail;
+    }
+    if (!p->backbuffer_staging || desc.Width != p->backbuffer_desc.Width ||
+        desc.Height != p->backbuffer_desc.Height || desc.Format != p->backbuffer_desc.Format)
+    {
+        SAFE_RELEASE(p->backbuffer_staging);
+        desc.BindFlags = 0;
+        desc.MiscFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.Usage = D3D11_USAGE_STAGING;
+        hr = ID3D11Device_CreateTexture2D(p->device, &desc, NULL,
+                                         &p->backbuffer_staging);
+        if (FAILED(hr))
+            goto fail;
+        p->backbuffer_desc = desc;
+    }
+
+    ID3D11Device_GetImmediateContext(p->device, &ctx);
+    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)p->backbuffer_staging,
+                                    (ID3D11Resource *)image);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    hr = ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)p->backbuffer_staging,
+                                0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr))
+        goto fail;
+
+    size_t row_bytes = (size_t)desc.Width * 4;
+    for (unsigned y = 0; y < desc.Height; y++) {
+        const uint8_t *row = (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch;
+        if (fwrite(row, 1, row_bytes, p->backbuffer_audit) != row_bytes) {
+            hr = E_FAIL;
+            break;
+        }
+    }
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)p->backbuffer_staging, 0);
+    if (FAILED(hr))
+        goto fail;
+
+    SAFE_RELEASE(ctx);
+    SAFE_RELEASE(image);
+    p->backbuffer_last_pts = pts;
+    MP_INFO(sw->ctx, "DXGI backbuffer audit frame=%u pts=%.9f size=%ux%u format=%u\n",
+            ++p->backbuffer_frames, pts, desc.Width, desc.Height, desc.Format);
+    return true;
+
+fail:
+    SAFE_RELEASE(ctx);
+    SAFE_RELEASE(image);
+    SAFE_RELEASE(p->backbuffer_staging);
+    fclose(p->backbuffer_audit);
+    p->backbuffer_audit = NULL;
+    MP_ERR(sw->ctx, "DXGI backbuffer audit stopped: %s\n", mp_HRESULT_to_str(hr));
+    return false;
+}
+
 static void d3d11_swap_buffers(struct ra_swapchain *sw)
 {
     struct priv *p = sw->priv;
 
     m_config_cache_update(p->opts_cache);
 
+    bool audited = p->backbuffer_audit && audit_backbuffer(sw);
+
     HRESULT hr = IDXGISwapChain_Present(p->swapchain, p->opts->sync_interval, 0);
+    if (audited)
+        MP_INFO(sw->ctx, "DXGI backbuffer present frame=%u status=0x%08lx\n",
+                p->backbuffer_frames, (unsigned long)hr);
     if (hr == S_OK)
         return;
 
@@ -345,6 +440,13 @@ static void d3d11_get_vsync(struct ra_swapchain *sw, struct vo_vsync_info *info)
     }
     if (FAILED(hr))
         return;
+
+    if (p->trace_present_timing && stats.PresentCount && stats.SyncQPCTime.QuadPart)
+        MP_VERBOSE(sw->ctx, "DXGI timing submitted=%u displayed=%u refresh=%u "
+                   "sync_refresh=%u sync_ns=%" PRId64 " backbuffer=%ux%u\n",
+                   submit_count, stats.PresentCount, stats.PresentRefreshCount,
+                   stats.SyncRefreshCount, qpc_to_ns(sw, stats.SyncQPCTime.QuadPart),
+                   desc.BufferDesc.Width, desc.BufferDesc.Height);
 
     // Detecting skipped vsyncs is possible but not supported yet
     info->skipped_vsyncs = -1;
@@ -509,6 +611,9 @@ static void d3d11_uninit(struct ra_ctx *ctx)
 
     if (ctx->ra)
         ra_tex_free(ctx->ra, &p->backbuffer);
+    if (p->backbuffer_audit)
+        fclose(p->backbuffer_audit);
+    SAFE_RELEASE(p->backbuffer_staging);
     SAFE_RELEASE(p->swapchain);
     if (!ctx->opts.composition) {
         vo_w32_uninit(ctx->vo);
@@ -542,6 +647,13 @@ static const struct ra_swapchain_fns d3d11_swapchain = {
 static bool d3d11_init(struct ra_ctx *ctx)
 {
     struct priv *p = ctx->priv = talloc_zero(ctx, struct priv);
+    p->trace_present_timing = getenv("MPV_D3D11_PRESENT_TIMING") != NULL;
+    const char *audit_path = getenv("MPV_D3D11_BACKBUFFER_AUDIT");
+    if (audit_path && audit_path[0]) {
+        p->backbuffer_audit = fopen(audit_path, "wb");
+        if (!p->backbuffer_audit)
+            MP_ERR(ctx, "Could not open DXGI backbuffer audit file.\n");
+    }
     p->opts_cache = m_config_cache_alloc(ctx, ctx->global, &d3d11_conf);
     p->opts = p->opts_cache->opts;
 
@@ -636,6 +748,76 @@ IDXGISwapChain *ra_d3d11_ctx_get_swapchain(struct ra_ctx *ra)
 }
 
 #ifdef PL_HAVE_D3D11
+bool ra_d3d11_ctx_get_output_desc(struct ra_ctx *ra, DXGI_OUTPUT_DESC1 *desc)
+{
+    struct priv *p = ra->priv;
+    return !ra->opts.composition &&
+        mp_dxgi_output_desc_from_hwnd(&p->dxgi_ctx, vo_w32_hwnd(ra->vo), desc);
+}
+
+bool ra_d3d11_ctx_get_windows_display(struct ra_ctx *ra, struct vo_windows_display *display)
+{
+    DXGI_OUTPUT_DESC1 desc;
+    if (!ra_d3d11_ctx_get_output_desc(ra, &desc))
+        return false;
+
+    struct mp_w32_display_timing timing;
+    mp_w32_displayconfig_get_target(desc.DeviceName, &timing);
+    struct pl_color_space color = mp_dxgi_desc_to_color_space(&desc);
+    *display = (struct vo_windows_display){
+        .width = timing.width, .height = timing.height, .refresh_hz = timing.refresh_hz,
+        .bpc = desc.BitsPerColor, .dxgi_csp = desc.ColorSpace,
+        .primaries = color.primaries,
+        .transfer = color.transfer == PL_COLOR_TRC_SRGB ? PL_COLOR_TRC_GAMMA22 : color.transfer,
+    };
+    return true;
+}
+
+bool ra_d3d11_ctx_set_output_space(struct ra_ctx *ra, int color_space)
+{
+    struct priv *p = ra->priv;
+    IDXGISwapChain3 *chain = NULL;
+    HRESULT hr = IDXGISwapChain_QueryInterface(p->swapchain, &IID_IDXGISwapChain3,
+                                              (void **)&chain);
+    if (FAILED(hr))
+        return false;
+    UINT support = 0;
+    hr = IDXGISwapChain3_CheckColorSpaceSupport(chain, color_space, &support);
+    bool ok = SUCCEEDED(hr) && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) &&
+        SUCCEEDED(IDXGISwapChain3_SetColorSpace1(chain, color_space));
+    SAFE_RELEASE(chain);
+    return ok;
+}
+
+bool ra_d3d11_ctx_can_request_hdr10(struct ra_ctx *ra)
+{
+    struct priv *p = ra->priv;
+    DXGI_OUTPUT_DESC1 desc;
+    return (p->opts->output_format == DXGI_FORMAT_UNKNOWN ||
+            p->opts->output_format == DXGI_FORMAT_R10G10B10A2_UNORM) &&
+           ra_d3d11_ctx_get_output_desc(ra, &desc) && desc.BitsPerColor >= 10 &&
+           desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+}
+
+HRESULT ra_d3d11_ctx_set_hdr10_metadata(struct ra_ctx *ra,
+                                       const DXGI_HDR_METADATA_HDR10 *metadata)
+{
+    struct priv *p = ra->priv;
+    IDXGISwapChain4 *chain = NULL;
+    HRESULT hr = IDXGISwapChain_QueryInterface(p->swapchain, &IID_IDXGISwapChain4,
+                                               (void **)&chain);
+    if (SUCCEEDED(hr)) {
+        DXGI_HDR_METADATA_HDR10 data = {0};
+        if (metadata)
+            data = *metadata;
+        hr = IDXGISwapChain4_SetHDRMetaData(chain,
+            metadata ? DXGI_HDR_METADATA_TYPE_HDR10 : DXGI_HDR_METADATA_TYPE_NONE,
+            metadata ? sizeof(data) : 0, metadata ? &data : NULL);
+    }
+    SAFE_RELEASE(chain);
+    return hr;
+}
+
 void ra_d3d11_ctx_set_swapchain_params(struct ra_ctx *ra,
                                        struct pl_d3d11_swapchain_params *params)
 {

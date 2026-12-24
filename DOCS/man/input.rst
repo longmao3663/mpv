@@ -2882,6 +2882,30 @@ Property list
     frame has been decoded yet, the (possibly incorrect) container indicated
     size.
 
+``hdr210-output``
+    In D3D11 gpu-next, reports the most recently rendered output. The
+    buffer-width and buffer-height fields describe the app swap chain.
+    video-area-width and video-area-height describe the clipped destination
+    video region. On HDR210 mapping, work-width and work-height are the GPU
+    mapping work size. filter-width, filter-height, filter-format, filter-bpc
+    and filter-transfer describe the mapped texture sent to the VO, including
+    the right side of a split. mapping-primaries is its internal target gamut.
+
+``windows-active-display``
+    In D3D11 window output, reports the Windows DisplayConfig target mode
+    width, height and refresh-hz, plus DXGI output bpc and color space when
+    available. These describe the operating system's active display path.
+    Offscreen composition has no associated display.
+
+``video-peak-detect``
+    Peak measurements from the most recent gpu-next video draw, when available.
+    The map contains ``scene-max-r``, ``scene-max-g``, ``scene-max-b`` and
+    ``scene-avg`` in cd/m², and ``max-pq-y`` and ``avg-pq-y`` when available.
+    ``scope`` is ``native`` for normal rendering or ``split-native`` for the
+    mpv side of HDR210 split rendering. Source metadata remains in
+    ``video-params``. HDR210 single-image mapping and HDR10 passthrough do
+    not report gpu-next peak measurements.
+
 ``video-params``
     Video parameters, as output by the decoder (with overrides like aspect
     etc. applied). This has a number of sub-properties:

@@ -38,6 +38,7 @@
 #include "stream/stream.h"
 #include "sub/osd.h"
 #include "video/hwdec.h"
+#include "video/hdr210_smooth_motion.h"
 #include "filters/f_decoder_wrapper.h"
 #include "filters/f_enhancement_pair.h"
 #include "video/out/vo.h"
@@ -480,6 +481,8 @@ static int get_req_frames(struct MPContext *mpctx, bool eof)
         return min;
 
     int req = vo_get_num_req_frames(mpctx->video_out);
+    if (mpctx->num_next_frames && mpctx->next_frames[0]->hdr210_smooth_motion)
+        req = MPMAX(req, HDR210_SMOOTH_MAX_INPUTS);
     return MPCLAMP(req, min, MP_ARRAY_SIZE(mpctx->next_frames) - 1);
 }
 
@@ -514,7 +517,7 @@ static int video_output_image(struct MPContext *mpctx, bool *logical_eof)
     struct vo_chain *vo_c = mpctx->vo_chain;
     bool hrseek = false;
     double hrseek_pts = mpctx->hrseek_pts;
-    double tolerance = mpctx->hrseek_backstep ? 0 : .005;
+    double tolerance = mpctx->hrseek_backstep ? 0 : HRSEEK_PTS_TOLERANCE;
     if (mpctx->video_status == STATUS_SYNCING) {
         hrseek = mpctx->hrseek_active;
         // playback_pts is normally only set when audio and video have started
@@ -865,6 +868,16 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
 
     mpctx->display_sync_active = false;
 
+    const struct mp_image *source = frame->num_frames ? frame->frames[0] : NULL;
+    double vsync = vo_get_vsync_interval(vo) / 1e9;
+    double approx_duration = MPMAX(0, mpctx->past_frames[0].approx_duration);
+    double adjusted_duration = approx_duration / opts->playback_speed;
+    bool smooth = source && !frame->still && source->hdr210_smooth_motion &&
+                  hdr210_smooth_active(source->hdr210_smooth_motion,
+                      adjusted_duration, vsync);
+    if (smooth)
+        mode = VS_DISP_VDROP;
+
     if (!VS_IS_DISP(mode) || !vo_is_visible(vo) || mpctx->vo_chain->is_sparse ||
         mpctx->video_status < STATUS_PLAYING)
         return;
@@ -884,12 +897,8 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
     if (resample && using_spdif_passthrough(mpctx))
         return;
 
-    double vsync = vo_get_vsync_interval(vo) / 1e9;
     if (vsync <= 0)
         return;
-
-    double approx_duration = MPMAX(0, mpctx->past_frames[0].approx_duration);
-    double adjusted_duration = approx_duration / opts->playback_speed;
     if (adjusted_duration > 0.5)
         return;
 
@@ -978,6 +987,7 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
     frame->ideal_frame_vsync_duration = (vsync / frame_duration) * approx_duration;
     frame->num_vsyncs = num_vsyncs;
     frame->display_synced = true;
+    frame->hdr210_smooth_motion = smooth;
     frame->approx_duration = approx_duration;
 
     // Spread the frame over its dropped or repeated vsyncs.
@@ -1266,7 +1276,7 @@ void write_video(struct MPContext *mpctx)
     } else {
         // Update parameters that don't require reconfiguring the VO.
         mp_mutex_lock(&vo->params_mutex);
-        mp_image_params_update_dynamic(vo->params, p, vo->has_peak_detect_values);
+        mp_image_params_update_dynamic(vo->params, p);
         mp_mutex_unlock(&vo->params_mutex);
     }
 
@@ -1306,7 +1316,7 @@ void write_video(struct MPContext *mpctx)
     };
     calculate_frame_duration(mpctx);
 
-    int req = vo_get_num_req_frames(mpctx->video_out);
+    int req = get_req_frames(mpctx, false);
     mp_assert(req >= 1 && req <= VO_MAX_REQ_FRAMES);
     struct vo_frame dummy = {
         .pts = pts,

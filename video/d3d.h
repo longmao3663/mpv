@@ -35,6 +35,12 @@ bool d3d11_check_decoding(ID3D11Device *dev);
 
 struct AVBufferRef;
 struct IDirect3DDevice9;
+struct m_sub_options;
+
+struct d3d11va_opts {
+    bool zero_copy;
+};
+extern const struct m_sub_options d3d11va_conf;
 
 struct AVBufferRef *d3d11_wrap_device_ref(ID3D11Device *device);
 struct AVBufferRef *d3d9_wrap_device_ref(struct IDirect3DDevice9 *device);

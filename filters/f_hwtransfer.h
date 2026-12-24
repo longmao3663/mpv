@@ -23,6 +23,7 @@ struct mp_hwdownload {
     struct mp_filter *f;
 
     struct mp_image_pool *pool;
+    bool hdr210_input_timing;
 };
 
 struct mp_hwdownload *mp_hwdownload_create(struct mp_filter *parent);

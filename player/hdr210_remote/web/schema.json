@@ -1,0 +1,2577 @@
+{
+  "pages": [
+    {
+      "id": "ident",
+      "group": "devices",
+      "en": "identification",
+      "zh": "设备识别",
+      "src": "R1/R3",
+      "rows": [
+        {
+          "key": "ident.name",
+          "en": "display name",
+          "zh": "显示器名称",
+          "type": "t",
+          "value": "Display 1",
+          "desc": "区分多个显示设备；原生版本实际由 EDID/设备标识关联。",
+          "english": "Label for the selected display.",
+          "status": "stored-only"
+        },
+        {
+          "key": "ident.type",
+          "en": "display type",
+          "zh": "显示设备类型",
+          "type": "s",
+          "value": [
+            "Digital monitor / TV",
+            "Digital projector",
+            "CRT monitor",
+            "CRT projector"
+          ],
+          "desc": "按真实设备选择；此版本不提供投影屏幕配置。",
+          "english": "Select the display category.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "properties",
+      "group": "devices",
+      "en": "properties",
+      "zh": "设备属性",
+      "src": "R1/R3",
+      "rows": [
+        {
+          "key": "properties.levels",
+          "en": "the display expects the following RGB output levels",
+          "zh": "RGB 输出电平",
+          "type": "s",
+          "value": [
+            "PC levels (0-255)",
+            "TV levels (16-235)",
+            "custom levels"
+          ],
+          "desc": "PC 全范围或电视有限范围，必须与实际链路一致。",
+          "english": "Match the actual GPU/display input chain.",
+          "status": "stored-only"
+        },
+        {
+          "key": "properties.black",
+          "en": "custom black level",
+          "zh": "自定义黑电平",
+          "type": "n",
+          "value": 16,
+          "desc": "仅自定义电平模式有效；8-bit 等效值。",
+          "english": "Only for custom output levels.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 255,
+          "step": 1
+        },
+        {
+          "key": "properties.white",
+          "en": "custom white level",
+          "zh": "自定义白电平",
+          "type": "n",
+          "value": 235,
+          "desc": "仅自定义电平模式有效；须大于黑电平。",
+          "english": "Only for custom output levels.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 255,
+          "step": 1
+        },
+        {
+          "key": "properties.bits",
+          "en": "native display bitdepth",
+          "zh": "显示器位深",
+          "type": "s",
+          "value": [
+            "auto",
+            "6 bit",
+            "7 bit",
+            "8 bit",
+            "9 bit",
+            "10 bit (or higher)"
+          ],
+          "desc": "自动或按有效输出精度指定；不能把面板 FRC 与链路位深混为一谈。",
+          "english": "Choose actual output precision; auto is a starting point.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "calibration",
+      "group": "devices",
+      "en": "calibration",
+      "zh": "色彩校准",
+      "src": "R1/R3/R4",
+      "rows": [
+        {
+          "key": "calibration.mode",
+          "en": "calibration mode",
+          "zh": "校准模式",
+          "type": "s",
+          "value": [
+            "disable calibration controls",
+            "this display is already calibrated",
+            "calibrate by using yCMS",
+            "calibrate by using external 3DLUT files"
+          ],
+          "desc": "无测量先禁用；已校准则声明工作色域；yCMS 或外部 LUT 需实测。",
+          "english": "Select one calibration path.",
+          "status": "stored-only"
+        },
+        {
+          "key": "calibration.prim",
+          "en": "display primaries / gamut",
+          "zh": "已校准显示色域",
+          "type": "s",
+          "value": [
+            "BT.709",
+            "BT.2020",
+            "P3-D65",
+            "DCI-P3",
+            "SMPTE-C",
+            "EBU/PAL",
+            "sRGB"
+          ],
+          "desc": "设置 HDR210 实际映射目标。P3-D65 和 DCI-P3 的白点不同。HDR10 交换链继续使用 BT.2020/PQ。",
+          "english": "Select the HDR210 mapping gamut. P3-D65 and DCI-P3 use different white points. HDR10 presentation uses the BT.2020/PQ container."
+        },
+        {
+          "key": "calibration.curve",
+          "en": "display gamma curve",
+          "zh": "已校准 Gamma 曲线",
+          "type": "s",
+          "value": [
+            "pure power curve",
+            "BT.1886",
+            "BT.709",
+            " sRGB"
+          ],
+          "desc": "与 SDR 实测曲线一致；HDR PQ 由 HDR 路径处理。",
+          "english": "Match measured SDR response.",
+          "status": "stored-only"
+        },
+        {
+          "key": "calibration.gamma",
+          "en": "display gamma value",
+          "zh": "Gamma 数值",
+          "type": "n",
+          "value": 2.4,
+          "desc": "暗室 2.4、明亮环境可 2.2；与校准一致。",
+          "english": "Use 2.4 in a dark room if calibrated accordingly.",
+          "status": "stored-only",
+          "min": 1,
+          "max": 4,
+          "step": 0.1
+        },
+        {
+          "key": "calibration.gamut",
+          "en": "gamut measurements",
+          "zh": "实测色域数据",
+          "type": "a",
+          "value": "",
+          "desc": "录入 yCMS 要求格式的实测原色及白点，不伪造测量。",
+          "english": "Measured primaries and white point in yCMS format.",
+          "status": "stored-only"
+        },
+        {
+          "key": "calibration.gm",
+          "en": "gamma measurements",
+          "zh": "实测灰阶数据",
+          "type": "a",
+          "value": "",
+          "desc": "录入实测灰阶响应；格式须核对原版。",
+          "english": "Measured grayscale response in yCMS format.",
+          "status": "stored-only"
+        },
+        {
+          "key": "calibration.lut709",
+          "en": "external 3DLUT BT.709",
+          "zh": "BT.709 三维 LUT",
+          "type": "t",
+          "value": "",
+          "desc": "按输入色域选择正确的 madVR LUT 文件。",
+          "english": "Path to a compatible LUT.",
+          "status": "stored-only"
+        },
+        {
+          "key": "calibration.lut2020",
+          "en": "external 3DLUT BT.2020",
+          "zh": "BT.2020 三维 LUT",
+          "type": "t",
+          "value": "",
+          "desc": "不要把 SDR LUT 直接用于 PQ。",
+          "english": "Path to a compatible LUT.",
+          "status": "stored-only"
+        },
+        {
+          "key": "calibration.lutp3",
+          "en": "external 3DLUT DCI-P3",
+          "zh": "P3 三维 LUT",
+          "type": "t",
+          "value": "",
+          "desc": "须核对 LUT 输入白点和编码。",
+          "english": "Path to a compatible LUT.",
+          "status": "stored-only"
+        },
+        {
+          "key": "calibration.lut601",
+          "en": "external 3DLUT SD / BT.601",
+          "zh": "SD 三维 LUT",
+          "type": "t",
+          "value": "",
+          "desc": "历史版本 SD LUT 槽，版本差异需核对。",
+          "english": "Legacy SD LUT slot, varies by build.",
+          "status": "stored-only"
+        },
+        {
+          "key": "calibration.report",
+          "en": "report BT.2020 to display",
+          "zh": "向显示器报告 BT.2020",
+          "type": "b",
+          "value": false,
+          "desc": "仅在实际 BT.2020 编码和信号标识一致时启用；不是物理色域设置。",
+          "english": "Only enable when output encoding and signaling agree.",
+          "status": "stored-only"
+        },
+        {
+          "key": "calibration.ramp",
+          "en": "disable GPU gamma ramps",
+          "zh": "禁用 GPU Gamma Ramp",
+          "type": "b",
+          "value": false,
+          "desc": "常规关闭；LUT 校准链需要时开启，避免双重校准。",
+          "english": "Avoid duplicate calibration when required by LUT workflow.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "modes",
+      "group": "devices",
+      "en": "display modes",
+      "zh": "显示模式",
+      "src": "R1",
+      "rows": [
+        {
+          "key": "modes.switch",
+          "en": "switch to matching display mode",
+          "zh": "自动切换匹配显示模式",
+          "type": "b",
+          "value": true,
+          "desc": "优先匹配帧率，避免 3:2 节奏。",
+          "english": "Match display refresh to movie cadence.",
+          "status": "stored-only"
+        },
+        {
+          "key": "modes.when",
+          "en": "switch when",
+          "zh": "切换时机",
+          "type": "s",
+          "value": [
+            "when playback starts",
+            "when media player goes fullscreen"
+          ],
+          "desc": "播放开始或全屏时切换。",
+          "english": "Choose the transition trigger.",
+          "status": "stored-only"
+        },
+        {
+          "key": "modes.restore",
+          "en": "restore original display mode",
+          "zh": "恢复原显示模式",
+          "type": "b",
+          "value": true,
+          "desc": "避免退出后桌面仍处于低刷新率。",
+          "english": "Restore desktop mode after playback.",
+          "status": "stored-only"
+        },
+        {
+          "key": "modes.restorewhen",
+          "en": "restore when",
+          "zh": "恢复时机",
+          "type": "s",
+          "value": [
+            "when media player is closed",
+            "when media player leaves fullscreen"
+          ],
+          "desc": "按播放器使用习惯选择。",
+          "english": "Select restore trigger.",
+          "status": "stored-only"
+        },
+        {
+          "key": "modes.pal",
+          "en": "treat 25p movies as 24p",
+          "zh": "25p 按 24p 播放",
+          "type": "b",
+          "value": false,
+          "desc": "需要 ReClock/VideoClock 等同步；非默认。",
+          "english": "Requires compatible audio clock/speed correction.",
+          "status": "stored-only"
+        },
+        {
+          "key": "modes.hack",
+          "en": "hack Direct3D to make 24.000Hz and 60.000Hz work",
+          "zh": "D3D 整数刷新率兼容",
+          "type": "b",
+          "value": false,
+          "desc": "仅旧驱动兼容问题时测试。",
+          "english": "Legacy workaround only.",
+          "status": "stored-only"
+        },
+        {
+          "key": "modes.list",
+          "en": "list all display modes madVR may switch to",
+          "zh": "允许切换的显示模式",
+          "type": "t",
+          "value": "2160p23, 2160p24, 2160p50, 2160p59, 2160p60",
+          "desc": "按实际支持模式填写；23 通常表示 23.976，59 表示 59.94；1080p 设备替换分辨率。",
+          "english": "Example for a 4K display; confirm EDID support.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "custom",
+      "group": "devices",
+      "en": "custom modes",
+      "zh": "自定义刷新率",
+      "src": "R1/R2",
+      "rows": [
+        {
+          "key": "custom.mode",
+          "en": "custom display timing",
+          "zh": "自定义显示时序",
+          "type": "t",
+          "value": "",
+          "desc": "仅示意配置入口；原版优化时序需 GPU 驱动支持，网页不下发时序。",
+          "english": "Native custom-mode tools depend on GPU and driver.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "gamma",
+      "group": "devices",
+      "en": "color & gamma",
+      "zh": "颜色与 Gamma",
+      "src": "R1",
+      "rows": [
+        {
+          "key": "gamma.bright",
+          "en": "brightness",
+          "zh": "亮度",
+          "type": "n",
+          "value": 0,
+          "desc": "零为中性；黑位优先在显示器校准。",
+          "english": "Keep neutral unless verified by a test pattern.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "gamma.contrast",
+          "en": "contrast",
+          "zh": "对比度",
+          "type": "n",
+          "value": 0,
+          "desc": "零为中性，防止高光截断。",
+          "english": "Keep neutral; avoid clipping.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "gamma.sat",
+          "en": "saturation",
+          "zh": "饱和度",
+          "type": "n",
+          "value": 0,
+          "desc": "参考画质保持零。",
+          "english": "Keep neutral for reference color.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "gamma.hue",
+          "en": "hue",
+          "zh": "色相",
+          "type": "n",
+          "value": 0,
+          "desc": "参考画质保持零。",
+          "english": "Keep neutral for reference color.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "gamma.enable",
+          "en": "enable gamma processing",
+          "zh": "启用 Gamma 处理",
+          "type": "b",
+          "value": false,
+          "desc": "只有明确校正 SDR 时启用；避免叠加 LUT。",
+          "english": "Only enable if intentionally correcting SDR gamma.",
+          "status": "stored-only"
+        },
+        {
+          "key": "gamma.transfer",
+          "en": "desired display gamma / transfer function",
+          "zh": "目标显示 Gamma / 传递函数",
+          "type": "s",
+          "value": [
+            "pure power curve",
+            "BT.1886",
+            "BT.709",
+            "sRGB"
+          ],
+          "desc": "按 SDR 目标选择，选项随版本。",
+          "english": "Match actual SDR target; options vary.",
+          "status": "stored-only"
+        },
+        {
+          "key": "gamma.value",
+          "en": "desired gamma",
+          "zh": "目标 Gamma",
+          "type": "n",
+          "value": 2.4,
+          "desc": "暗室参考；不能用来替代 HDR PQ。",
+          "english": "Dark-room SDR reference starting point.",
+          "status": "stored-only",
+          "step": "any"
+        }
+      ]
+    },
+    {
+      "id": "hdr",
+      "group": "devices",
+      "en": "hdr",
+      "zh": "HDR 基础",
+      "src": "R1/R2",
+      "rows": [
+        {
+          "key": "hdr210.mapping_mode",
+          "en": "Playback mode",
+          "zh": "观看模式",
+          "type": "s",
+          "value": ["madvr", "mpv", "split"],
+          "desc": "选择 HDR210、mpv 原生或分屏。",
+          "english": "Choose HDR210, native mpv, or split comparison."
+        },
+        {
+          "key": "hdr.mode",
+          "en": "HDR processing mode",
+          "zh": "HDR 处理模式",
+          "type": "s",
+          "value": [
+            "tone map HDR using pixel shaders",
+            "let madVR decide",
+            "passthrough HDR to display",
+            "tone map HDR using external 3DLUT"
+          ],
+          "desc": "自动根据源和活动显示链路选择；透传保留 HDR10 PQ 和 BT.2020；分屏共用输出信号。",
+          "english": "Auto follows the source and active display path. Passthrough preserves HDR10 PQ and BT.2020. Split uses one output signal."
+        },
+        {
+          "key": "hdr.dpl",
+          "en": "display peak luminance (nits)",
+          "zh": "显示峰值亮度（nits）",
+          "type": "n",
+          "value": 100,
+          "desc": "实际工作模式下的峰值亮度。1–10000 为本应用校验范围，并非 madVR 版本限制。",
+          "english": "Measured peak in active display mode. App validation 1–10000, not a native madVR limit.",
+          "status": "stored-only",
+          "min": 1,
+          "max": 10000,
+          "step": 1
+        },
+        {
+          "key": "hdr.desat",
+          "en": "global desaturation",
+          "zh": "全局去饱和",
+          "type": "s",
+          "value": [
+            "50% (recommended)",
+            "disabled",
+            "25%",
+            "75%",
+            "100%"
+          ],
+          "desc": "50% 为所见测试版推荐标签；强度档位需核对版本。",
+          "english": "Trade off saturation and out-of-gamut colors.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdr.hsat",
+          "en": "highlight saturation",
+          "zh": "高光饱和度",
+          "type": "s",
+          "value": [
+            "balanced",
+            "low",
+            "high"
+          ],
+          "desc": "先 balanced，观察彩色高光；其他档位为原型近似。",
+          "english": "Controls highlight color appearance.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdr.fire",
+          "en": "color tweaks for fire & explosions",
+          "zh": "火焰与爆炸颜色调整",
+          "type": "s",
+          "value": [
+            "balanced",
+            "disabled"
+          ],
+          "desc": "先平衡；避免火焰过黄或失色。",
+          "english": "Tweak saturated bright red/orange highlights.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdr.hr",
+          "en": "highlight recovery",
+          "zh": "高光细节恢复",
+          "type": "s",
+          "value": [
+            "disabled",
+            "low",
+            "medium",
+            "high"
+          ],
+          "desc": "先关闭建立基准，后逐档对比；精确档位因版本而异。",
+          "english": "Recover local highlight detail; compare halos and cost.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdr.hrstrength",
+          "en": "highlight recovery strength",
+          "zh": "高光恢复强度",
+          "type": "n",
+          "value": 100,
+          "desc": "测试版截图存在；防止光晕和过度局部对比。",
+          "english": "Strength control in the observed beta page.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdr.output",
+          "en": "output video in HDR format",
+          "zh": "以 HDR 格式输出",
+          "type": "b",
+          "value": false,
+          "desc": "开启时按映射峰值编码为 BT.2020/PQ HDR10，关闭时请求 BT.709 SDR。",
+          "english": "Encode mapped luminance as BT.2020/PQ HDR10 when enabled, or request BT.709 SDR when disabled."
+        },
+        {
+          "key": "hdr.metadata",
+          "en": "send HDR metadata to the display",
+          "zh": "发送 HDR 元数据",
+          "type": "b",
+          "value": true,
+          "desc": "透传时向交换链提交可用的源 HDR10 静态元数据。Windows 决定物理链路上的信令。",
+          "english": "Submit available source HDR10 static metadata to the swap chain in passthrough. Windows controls physical signaling."
+        },
+        {
+          "key": "hdr.lut",
+          "en": "external HDR 3DLUT file",
+          "zh": "外部 HDR LUT 文件",
+          "type": "t",
+          "value": "",
+          "desc": "仅与实际 PQ/SDR 目标及输入匹配的 LUT。",
+          "english": "Use only a verified LUT for the active signal path.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdr.measure",
+          "en": "measure each frame's peak luminance",
+          "zh": "逐帧峰值亮度测量",
+          "type": "b",
+          "value": true,
+          "desc": "旧版选项/性能页互斥控制；保留逐帧统计能力。",
+          "english": "Legacy HDR measurement toggle; placement varies.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "hdradv",
+      "group": "devices",
+      "en": "hdr • advanced (test build)",
+      "zh": "HDR 高级（测试版）",
+      "src": "R1 HDR screenshot / R5",
+      "rows": [
+        {
+          "key": "hdradv.custom",
+          "en": "custom gamut",
+          "zh": "自定义色域",
+          "type": "b",
+          "value": false,
+          "desc": "测试版真实存在；不假定 HDR 输出信令随之变化，需实测验证。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed beta control; verify its behavior in the selected output mode. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.rx",
+          "en": "red x",
+          "zh": "红原色 x",
+          "type": "n",
+          "value": 0.68,
+          "desc": "P3 示例，实测替换。",
+          "english": "P3-D65 red x example.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 1,
+          "step": 0.001
+        },
+        {
+          "key": "hdradv.ry",
+          "en": "red y",
+          "zh": "红原色 y",
+          "type": "n",
+          "value": 0.32,
+          "desc": "P3 示例，实测替换。",
+          "english": "P3-D65 red y example.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 1,
+          "step": 0.001
+        },
+        {
+          "key": "hdradv.gx",
+          "en": "green x",
+          "zh": "绿原色 x",
+          "type": "n",
+          "value": 0.265,
+          "desc": "P3 示例，实测替换。",
+          "english": "P3-D65 green x example.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 1,
+          "step": 0.001
+        },
+        {
+          "key": "hdradv.gy",
+          "en": "green y",
+          "zh": "绿原色 y",
+          "type": "n",
+          "value": 0.69,
+          "desc": "P3 示例，实测替换。",
+          "english": "P3-D65 green y example.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 1,
+          "step": 0.001
+        },
+        {
+          "key": "hdradv.bx",
+          "en": "blue x",
+          "zh": "蓝原色 x",
+          "type": "n",
+          "value": 0.15,
+          "desc": "P3 示例，实测替换。",
+          "english": "P3-D65 blue x example.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 1,
+          "step": 0.001
+        },
+        {
+          "key": "hdradv.by",
+          "en": "blue y",
+          "zh": "蓝原色 y",
+          "type": "n",
+          "value": 0.06,
+          "desc": "P3 示例，实测替换。",
+          "english": "P3-D65 blue y example.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 1,
+          "step": 0.001
+        },
+        {
+          "key": "hdradv.curve",
+          "en": "TM Curve",
+          "zh": "色调映射曲线",
+          "type": "s",
+          "value": [
+            "luna",
+            "mars",
+            "mercury"
+          ],
+          "desc": "先 Luna/Mars；曲线公式未公开，其他版本可能有不同选项。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Named proprietary curves; compare clips. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.punch",
+          "en": "punch",
+          "zh": "冲击力",
+          "type": "n",
+          "value": 1,
+          "desc": "截图为1；可比较1、3、5，不宣称官方范围。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Curve shape adjustment; build-dependent. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.customcurve",
+          "en": "use custom TM curves",
+          "zh": "使用自定义 TM 曲线",
+          "type": "b",
+          "value": false,
+          "desc": "仅高级用户，默认关闭。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Enable custom curve editing. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.curvedata",
+          "en": "edit custom TM curves",
+          "zh": "编辑自定义曲线",
+          "type": "a",
+          "value": "",
+          "desc": "原型记录曲线描述，不复刻未验证的原生曲线编辑器。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Prototype text field; native editor differs. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.nd",
+          "en": "no diff",
+          "zh": "无差异阈值",
+          "type": "n",
+          "value": 0,
+          "desc": "保留截图值；内部定义未公开。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed curve control point. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.d20",
+          "en": "20% dif",
+          "zh": "20% 差异节点",
+          "type": "n",
+          "value": 20,
+          "desc": "保留截图值；内部定义未公开。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed curve control point. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.d50",
+          "en": "50%",
+          "zh": "50% 差异节点",
+          "type": "n",
+          "value": 50,
+          "desc": "保留截图值。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed curve control point. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.d100",
+          "en": "100%",
+          "zh": "100% 差异节点",
+          "type": "n",
+          "value": 100,
+          "desc": "保留截图值。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed curve control point. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.d200",
+          "en": "200%",
+          "zh": "200% 差异节点",
+          "type": "n",
+          "value": 200,
+          "desc": "保留截图值。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed curve control point. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.d400",
+          "en": "400%",
+          "zh": "400% 差异节点",
+          "type": "n",
+          "value": 400,
+          "desc": "保留截图值。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed curve control point. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.d800",
+          "en": "800%",
+          "zh": "800% 差异节点",
+          "type": "n",
+          "value": 800,
+          "desc": "保留截图值。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed curve control point. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.flickrisk",
+          "en": "flicker risk multiplier",
+          "zh": "闪烁风险乘数",
+          "type": "n",
+          "value": 1,
+          "desc": "亮度不稳定风险控制，保持1。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Brightness instability sensitivity; exact formula unknown. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.dtne",
+          "en": "dynamic target nits",
+          "zh": "启用动态目标亮度",
+          "type": "b",
+          "value": true,
+          "desc": "启用测试版 DTN 机制。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Enable dynamic target mechanism. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.dtn",
+          "en": "dynamic target nits value",
+          "zh": "DTN 数值",
+          "type": "n",
+          "value": 55,
+          "desc": "历史测试版的动态目标调节值，不是显示器实际峰值。低值通常更亮；0–200 为本应用调试范围，不是原版硬限制。",
+          "english": "Historical dynamic target tuning, not measured output peak. Lower usually brighter; 0–200 is this app’s working range, not a native limit.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 200,
+          "step": 1
+        },
+        {
+          "key": "hdradv.nopeak",
+          "en": "don't add peak nits",
+          "zh": "不叠加峰值亮度",
+          "type": "b",
+          "value": false,
+          "desc": "影响动态目标计算；默认不勾，精确关系未确认。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Changes target computation; verify selected build. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.avgen",
+          "en": "avgHighlights ceiling",
+          "zh": "启用平均高光上限",
+          "type": "b",
+          "value": true,
+          "desc": "限制高光统计影响，截图为开启。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Limit highlight statistic influence. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.avg",
+          "en": "avgHighlights ceiling multiplier",
+          "zh": "平均高光上限倍数",
+          "type": "s",
+          "value": [
+            "2.00x",
+            "1.50x",
+            "3.00x"
+          ],
+          "desc": "截图2.00x，其余为原型可选值。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed default-like value; choices illustrative. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.ncl",
+          "en": "no compr limit",
+          "zh": "无压缩阈值 NCL",
+          "type": "n",
+          "value": 0,
+          "desc": "历史 NCL 参数；0 在部分版本以 DPL 为基准。某些版本移除或替换该控件；仅保存。",
+          "english": "Historical NCL; zero used DPL in some builds. Removed/replaced in others; stored only.",
+          "status": "stored-only",
+          "min": 0,
+          "max": 10000,
+          "step": 1
+        },
+        {
+          "key": "hdradv.fall",
+          "en": "FALL highlight mod",
+          "zh": "FALL 高光修正",
+          "type": "s",
+          "value": [
+            "60%",
+            "50%",
+            "70%",
+            "80%",
+            "90%",
+            "100%",
+            "0%"
+          ],
+          "desc": "先60%，比较高亮场景；百分比是修正强度，不是物理亮度。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Changes contribution of high-brightness regions to average statistic. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.detail",
+          "en": "detail threshold",
+          "zh": "细节阈值",
+          "type": "s",
+          "value": [
+            "1",
+            "0",
+            "2",
+            "3"
+          ],
+          "desc": "截图1；其他档位仅原型候选。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed threshold; exact implementation unknown. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.sky",
+          "en": "sky strength",
+          "zh": "天空增强强度",
+          "type": "n",
+          "value": 0,
+          "desc": "先0，避免天空出现不自然局部对比。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Sky-specific adjustment, implementation not public. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.maxwidth",
+          "en": "max width",
+          "zh": "最大宽度",
+          "type": "n",
+          "value": 20,
+          "desc": "截图20，单位与公式未核实。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Sky-related control in observed page. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.skymin",
+          "en": "sky hi height min",
+          "zh": "天空高光高度最小值",
+          "type": "n",
+          "value": 15,
+          "desc": "截图15，保留。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed sky control. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.skymax",
+          "en": "sky hi height max",
+          "zh": "天空高光高度最大值",
+          "type": "n",
+          "value": 30,
+          "desc": "截图30，保留。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed sky control. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.cr",
+          "en": "contrast recovery",
+          "zh": "对比度恢复",
+          "type": "s",
+          "value": [
+            "Log Very Low",
+            "disabled",
+            "low",
+            "medium",
+            "high"
+          ],
+          "desc": "截图 Log Very Low；其余档位近似，先低强度。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Recover local contrast after compression. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.sr",
+          "en": "shadow recovery",
+          "zh": "暗部恢复",
+          "type": "s",
+          "value": [
+            "low",
+            "disabled",
+            "medium",
+            "high"
+          ],
+          "desc": "截图 low；检查黑位、噪点、原始暗部风格。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Adjust near-black visibility. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.clip",
+          "en": "dynamic clipping",
+          "zh": "动态裁切",
+          "type": "b",
+          "value": false,
+          "desc": "先关闭，防止高光细节截断。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Allow selective highlight clipping; use carefully. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.clipn",
+          "en": "dynamic clipping value",
+          "zh": "动态裁切数值",
+          "type": "n",
+          "value": 100,
+          "desc": "截图100，单位/算法未确认。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed value; units not confirmed. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.clip4k",
+          "en": "clip at 4000 nits",
+          "zh": "4000 nits 截断",
+          "type": "b",
+          "value": false,
+          "desc": "默认关闭，避免裁掉真实极亮像素。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Cap high source highlights at 4000 if selected. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.stim",
+          "en": "use Stim lum method",
+          "zh": "使用 Stim 亮度方法",
+          "type": "b",
+          "value": false,
+          "desc": "实验亮度统计，保持关闭。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Alternative luminance statistic; exact method unknown. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.scapl",
+          "en": "no scene change if APL is within",
+          "zh": "APL 接近时抑制场景切换",
+          "type": "b",
+          "value": false,
+          "desc": "先保留截图关闭，按亮度跳变测试。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Avoid scene resets for similar average luminance. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.scpercent",
+          "en": "APL difference percent",
+          "zh": "APL 相对差异",
+          "type": "n",
+          "value": 20,
+          "desc": "截图20%。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed scene threshold. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.scnits",
+          "en": "APL difference nits",
+          "zh": "APL 绝对差异（nits）",
+          "type": "n",
+          "value": 5,
+          "desc": "截图5 nits。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed scene threshold. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.m2low",
+          "en": "No scene cut if M2 <",
+          "zh": "M2 低于阈值不切场景",
+          "type": "n",
+          "value": 10,
+          "desc": "截图10；M2 定义未公开。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Scene metric threshold, proprietary. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.m1hi",
+          "en": "Definite cut if M1 >",
+          "zh": "M1 高于阈值确定切场景",
+          "type": "n",
+          "value": 750,
+          "desc": "截图750；M1 定义未公开。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Scene metric threshold, proprietary. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.m1",
+          "en": "M1 thres",
+          "zh": "M1 阈值",
+          "type": "n",
+          "value": 102,
+          "desc": "截图102。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Scene metric threshold. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.m2",
+          "en": "M2 thres",
+          "zh": "M2 阈值",
+          "type": "n",
+          "value": 72,
+          "desc": "截图72。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Scene metric threshold. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.adjsc",
+          "en": "adjust Scene cut detection for APL differences",
+          "zh": "按 APL 差异修正切场景检测",
+          "type": "b",
+          "value": false,
+          "desc": "保持截图关闭，出现误判再实验。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Adaptive scene detector switch. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.hstm",
+          "en": "limit HSTM",
+          "zh": "限制 HSTM",
+          "type": "b",
+          "value": true,
+          "desc": "原样保留 HSTM，不臆造缩写含义或内部公式。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed temporal mapping control; acronym/formula not verified. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.hstmmin",
+          "en": "HSTM min",
+          "zh": "HSTM 最小值",
+          "type": "n",
+          "value": 0,
+          "desc": "截图0。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed lower bound control. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.hstmmax",
+          "en": "HSTM max",
+          "zh": "HSTM 最大值",
+          "type": "n",
+          "value": 100,
+          "desc": "截图100。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed upper bound control. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.nobright",
+          "en": "no brightening",
+          "zh": "禁止亮度提升",
+          "type": "b",
+          "value": true,
+          "desc": "截图开启；不要泛化为全局永不提亮。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Restrict brightening in HSTM section. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.nodark",
+          "en": "no darkening",
+          "zh": "禁止亮度降低",
+          "type": "b",
+          "value": true,
+          "desc": "截图开启；不要泛化为全局永不压暗。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Restrict darkening in HSTM section. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.flick",
+          "en": "flicker protection",
+          "zh": "闪烁保护",
+          "type": "b",
+          "value": false,
+          "desc": "出现亮度泵动再测试，先截图关闭。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Enable temporal protection against brightness changes. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.flickms",
+          "en": "flicker protection milliseconds",
+          "zh": "闪烁保护时间（ms）",
+          "type": "n",
+          "value": 500,
+          "desc": "截图500ms；过大可能响应迟滞。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed time parameter. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.srlimit",
+          "en": "do shadow recovery only if at least",
+          "zh": "暗部恢复触发限制",
+          "type": "b",
+          "value": true,
+          "desc": "截图开启，避免不必要的暗部增强。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Apply recovery only for sufficient dark pixels. Research field; verify native build and applicability.",
+          "status": "stored-only"
+        },
+        {
+          "key": "hdradv.srpct",
+          "en": "dark pixels percentage",
+          "zh": "暗像素比例（%）",
+          "type": "n",
+          "value": 10,
+          "desc": "截图10%。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed dark area threshold. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "hdradv.srnits",
+          "en": "pixels are below nits",
+          "zh": "暗像素亮度阈值（nits）",
+          "type": "n",
+          "value": 1,
+          "desc": "截图1 nit。 测试版研究参数，原生范围/生效条件须按目标 build 核对。",
+          "english": "Observed dark pixel threshold. Research field; verify native build and applicability.",
+          "status": "stored-only",
+          "step": "any"
+        }
+      ]
+    },
+    {
+      "id": "artifact",
+      "group": "processing",
+      "en": "artifact removal",
+      "zh": "伪影消除",
+      "src": "R1",
+      "rows": [
+        {
+          "key": "artifact.band",
+          "en": "reduce banding artifacts",
+          "zh": "去色带",
+          "type": "b",
+          "value": true,
+          "desc": "低强度用于渐变；高质量原盘可关闭对比。",
+          "english": "Suppress false contours in smooth gradients.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.bstrength",
+          "en": "default debanding strength",
+          "zh": "默认去色带强度",
+          "type": "s",
+          "value": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "desc": "低起步。",
+          "english": "Higher strength risks smoothing fine texture.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.fade",
+          "en": "strength during fade in/out",
+          "zh": "淡入淡出去色带强度",
+          "type": "s",
+          "value": [
+            "medium",
+            "low",
+            "high"
+          ],
+          "desc": "中档开始，明显色带再高。",
+          "english": "Fades often expose quantization banding.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.ring",
+          "en": "reduce ringing artifacts",
+          "zh": "去振铃",
+          "type": "b",
+          "value": false,
+          "desc": "干净原盘关闭；有压缩边缘才开启。",
+          "english": "Remove existing edge overshoot/undershoot.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.halo",
+          "en": "reduce dark halos around bright edges, too",
+          "zh": "同时去亮边暗晕",
+          "type": "b",
+          "value": false,
+          "desc": "动画关闭。",
+          "english": "May damage deliberate cartoon outlines.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.comp",
+          "en": "reduce compression artifacts",
+          "zh": "压缩伪影修复",
+          "type": "b",
+          "value": false,
+          "desc": "低码率启用，原盘关闭。",
+          "english": "Suppress block/ringing artifacts; may lose texture.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.cstrength",
+          "en": "compression strength",
+          "zh": "压缩修复强度",
+          "type": "n",
+          "value": 1,
+          "desc": "从1开始。",
+          "english": "Start with low strength.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "artifact.quality",
+          "en": "compression quality",
+          "zh": "修复质量",
+          "type": "s",
+          "value": [
+            "medium",
+            "low",
+            "high"
+          ],
+          "desc": "中档先测。",
+          "english": "Trade GPU cost against reconstruction quality.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.chroma",
+          "en": "process chroma channels, too",
+          "zh": "同时处理色度",
+          "type": "b",
+          "value": false,
+          "desc": "色块明显才启用。",
+          "english": "Reduce chroma artifacts with extra cost.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.ngu",
+          "en": "run as part of NGU, if possible",
+          "zh": "可能时合并到 NGU",
+          "type": "b",
+          "value": true,
+          "desc": "可用时开启。",
+          "english": "Use integrated processing path if available.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.free",
+          "en": "use reduce compression artifacts only if it comes for free",
+          "zh": "仅在无额外代价时修复压缩",
+          "type": "b",
+          "value": false,
+          "desc": "性能优先时可开启，版本差异。",
+          "english": "Version-dependent integrated processing option.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.noise",
+          "en": "reduce random noise",
+          "zh": "随机噪声消除",
+          "type": "b",
+          "value": false,
+          "desc": "电影颗粒不当噪声处理。",
+          "english": "May remove intended film grain.",
+          "status": "stored-only"
+        },
+        {
+          "key": "artifact.nstrength",
+          "en": "noise strength",
+          "zh": "降噪强度",
+          "type": "n",
+          "value": 1,
+          "desc": "从1开始。",
+          "english": "Low starting strength.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "artifact.nchroma",
+          "en": "process chroma channels, too (noise)",
+          "zh": "同时色度降噪",
+          "type": "b",
+          "value": false,
+          "desc": "仅彩噪明显时使用。",
+          "english": "Extra chroma denoising.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "enhance",
+      "group": "processing",
+      "en": "image enhancements",
+      "zh": "图像增强",
+      "src": "R1/R2",
+      "rows": [
+        {
+          "key": "enhance.sharp",
+          "en": "sharpen edges",
+          "zh": "边缘锐化",
+          "type": "b",
+          "value": false,
+          "desc": "原盘关闭；软片源低强度。",
+          "english": "Enhance edge transitions.",
+          "status": "stored-only"
+        },
+        {
+          "key": "enhance.sharpval",
+          "en": "sharpen edges strength",
+          "zh": "边缘锐化强度",
+          "type": "n",
+          "value": 1.0,
+          "desc": "启用后从1或更低测试。",
+          "english": "Conservative starting value if enabled.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "enhance.crisp",
+          "en": "crispen edges",
+          "zh": "边缘清晰化",
+          "type": "b",
+          "value": false,
+          "desc": "避免与其他锐化叠加。",
+          "english": "Increase local edge definition.",
+          "status": "stored-only"
+        },
+        {
+          "key": "enhance.crispval",
+          "en": "crispen edges strength",
+          "zh": "边缘清晰化强度",
+          "type": "n",
+          "value": 1.0,
+          "desc": "低强度 A/B。",
+          "english": "Strength of edge enhancement.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "enhance.thin",
+          "en": "thin edges",
+          "zh": "细化边缘",
+          "type": "b",
+          "value": false,
+          "desc": "动画线条需谨慎。",
+          "english": "Reduce apparent edge thickness.",
+          "status": "stored-only"
+        },
+        {
+          "key": "enhance.thinval",
+          "en": "thin edges strength",
+          "zh": "细化边缘强度",
+          "type": "n",
+          "value": 1.0,
+          "desc": "从低强度开始。",
+          "english": "Strength of line thinning.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "enhance.detail",
+          "en": "enhance detail",
+          "zh": "增强细节",
+          "type": "b",
+          "value": false,
+          "desc": "防止颗粒/噪声增强。",
+          "english": "Increase local high-frequency contrast.",
+          "status": "stored-only"
+        },
+        {
+          "key": "enhance.detailval",
+          "en": "enhance detail strength",
+          "zh": "细节增强强度",
+          "type": "n",
+          "value": 1.0,
+          "desc": "低强度起步。",
+          "english": "Strength of detail enhancement.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "enhance.luma",
+          "en": "LumaSharpen",
+          "zh": "亮度锐化",
+          "type": "b",
+          "value": false,
+          "desc": "不要与多种锐化同时使用。",
+          "english": "Luma-domain sharpening.",
+          "status": "stored-only"
+        },
+        {
+          "key": "enhance.lumaval",
+          "en": "LumaSharpen strength",
+          "zh": "亮度锐化强度",
+          "type": "n",
+          "value": 0.65,
+          "desc": "截图0.65；非统一默认。",
+          "english": "Observed example strength.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "enhance.adapt",
+          "en": "AdaptiveSharpen",
+          "zh": "自适应锐化",
+          "type": "b",
+          "value": false,
+          "desc": "低质量片源测试。",
+          "english": "Content-adaptive sharpening.",
+          "status": "stored-only"
+        },
+        {
+          "key": "enhance.adaptval",
+          "en": "AdaptiveSharpen strength",
+          "zh": "自适应锐化强度",
+          "type": "n",
+          "value": 0.5,
+          "desc": "截图0.5。",
+          "english": "Observed example strength.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "enhance.linear",
+          "en": "linear light",
+          "zh": "线性光处理",
+          "type": "b",
+          "value": true,
+          "desc": "按算法支持，开启作为起点。",
+          "english": "Work in linear light where available.",
+          "status": "stored-only"
+        },
+        {
+          "key": "enhance.bloat",
+          "en": "activate anti-bloating filter",
+          "zh": "防边缘膨胀",
+          "type": "b",
+          "value": true,
+          "desc": "锐化时启用。",
+          "english": "Limit thickening from enhancement.",
+          "status": "stored-only"
+        },
+        {
+          "key": "enhance.bloatval",
+          "en": "anti-bloating strength",
+          "zh": "防膨胀强度",
+          "type": "s",
+          "value": [
+            "50%",
+            "25%",
+            "75%",
+            "100%"
+          ],
+          "desc": "50%起步；其他档位需版本确认。",
+          "english": "Constrain edge expansion.",
+          "status": "stored-only"
+        },
+        {
+          "key": "enhance.aring",
+          "en": "activate anti-ringing filter",
+          "zh": "抗振铃",
+          "type": "b",
+          "value": true,
+          "desc": "锐化时启用。",
+          "english": "Limit overshoot and undershoot.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "zoom",
+      "group": "processing",
+      "en": "zoom control",
+      "zh": "缩放与黑边",
+      "disabled": true,
+      "src": "R1",
+      "rows": [
+        {
+          "key": "zoom.small",
+          "en": "disable scaling if image size changes by only",
+          "zh": "微小尺寸变化不缩放",
+          "type": "b",
+          "value": false,
+          "desc": "一般关闭，特殊像素映射才启用。",
+          "english": "Avoid unnecessary resampling for tiny changes.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.smallval",
+          "en": "line difference",
+          "zh": "尺寸差异阈值",
+          "type": "s",
+          "value": [
+            "2 lines or less",
+            "1 line or less"
+          ],
+          "desc": "截图2行；其他档位仅示意。",
+          "english": "Small resampling threshold.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.subs",
+          "en": "move subtitles",
+          "zh": "移动字幕",
+          "type": "b",
+          "value": false,
+          "desc": "保留原字幕构图。",
+          "english": "Move subtitles when needed.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.subwhere",
+          "en": "subtitle position",
+          "zh": "字幕位置",
+          "type": "s",
+          "value": [
+            "bottom of screen/window",
+            "into active video area"
+          ],
+          "desc": "遮幅时移动至有效区。",
+          "english": "Choose desired subtitle area.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.detect",
+          "en": "automatically detect hard coded black bars",
+          "zh": "自动检测硬编码黑边",
+          "type": "b",
+          "value": false,
+          "desc": "固定16:9原画优先关闭；宽银幕需要时启用。",
+          "english": "Detect letterbox/pillarbox boundaries.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.common",
+          "en": "if black bars change pick one zoom factor",
+          "zh": "变幅时选共同缩放比例",
+          "type": "b",
+          "value": true,
+          "desc": "IMAX变幅可启用。",
+          "english": "Avoid frequent framing changes.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.commonmode",
+          "en": "common zoom policy",
+          "zh": "共同缩放策略",
+          "type": "s",
+          "value": [
+            "doesn't lose any image content",
+            "remove all black bars"
+          ],
+          "desc": "默认不裁内容；无黑边模式会裁切。",
+          "english": "Preserve content by default.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.rapid",
+          "en": "if black bars change quickly back and forth",
+          "zh": "限制快速反复变幅",
+          "type": "b",
+          "value": true,
+          "desc": "检测开启后推荐。",
+          "english": "Suppress unstable zoom transitions.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.rapidmode",
+          "en": "rapid change policy",
+          "zh": "快速变化处理",
+          "type": "s",
+          "value": [
+            "don't switch more often",
+            "pick one common zoom factor"
+          ],
+          "desc": "优先限制切换频率。",
+          "english": "Rate limit or use shared factor.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.interval",
+          "en": "don't switch more often than",
+          "zh": "切换间隔",
+          "type": "s",
+          "value": [
+            "once every 2 sec",
+            "once every 5 sec"
+          ],
+          "desc": "先2秒，按需增加。",
+          "english": "Observed time example.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.notify",
+          "en": "notify media player about cropped black bars",
+          "zh": "通知播放器裁切黑边",
+          "type": "b",
+          "value": false,
+          "desc": "按播放器兼容性开启。",
+          "english": "Integration-dependent; MPC-HC may support.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.notifyrate",
+          "en": "notification rate",
+          "zh": "通知频率",
+          "type": "s",
+          "value": [
+            "no more than once every 2 sec",
+            "immediately after every change"
+          ],
+          "desc": "先低频通知。",
+          "english": "Limit update frequency.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.shift",
+          "en": "always shift the image",
+          "zh": "始终移动画面",
+          "type": "b",
+          "value": false,
+          "desc": "普通屏幕关闭。",
+          "english": "Align video with physical screen.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.shiftdir",
+          "en": "image shift position",
+          "zh": "移动方向",
+          "type": "s",
+          "value": [
+            "top of screen",
+            "bottom of screen"
+          ],
+          "desc": "按遮幅实际位置。",
+          "english": "Select alignment.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.keep",
+          "en": "keep bars visible if they contain subtitles",
+          "zh": "保留含字幕的黑边",
+          "type": "b",
+          "value": true,
+          "desc": "黑边检测开启时推荐。",
+          "english": "Prevent clipping burned-in subtitles.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.keeptime",
+          "en": "keep bars duration",
+          "zh": "保留时间",
+          "type": "s",
+          "value": [
+            "forever",
+            "temporarily"
+          ],
+          "desc": "默认一直保留。",
+          "english": "Keep subtitle area available.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.cleanup",
+          "en": "cleanup image borders by cropping",
+          "zh": "裁切边缘杂线",
+          "type": "b",
+          "value": false,
+          "desc": "原画优先关闭。",
+          "english": "Crop boundary artifacts.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.cleann",
+          "en": "cleanup border amount",
+          "zh": "裁切行数",
+          "type": "s",
+          "value": [
+            "1 line from all black bar borders",
+            "2 lines"
+          ],
+          "desc": "确有杂线才使用。",
+          "english": "Small border crop.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.big",
+          "en": "if there are big black bars",
+          "zh": "大黑边处理",
+          "type": "b",
+          "value": false,
+          "desc": "默认不裁画面。",
+          "english": "Reduce letterbox/pillarbox at cost of picture crop.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.bigval",
+          "en": "reduce bar size",
+          "zh": "缩减黑边比例",
+          "type": "s",
+          "value": [
+            "25%",
+            "50%",
+            "75%",
+            "100%"
+          ],
+          "desc": "按构图容忍度选择。",
+          "english": "Zoom amount; actual crop depends on aspect ratio.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.smallbars",
+          "en": "zoom small black bars away",
+          "zh": "缩放消除小黑边",
+          "type": "b",
+          "value": false,
+          "desc": "保持原画时关闭。",
+          "english": "Slight zoom to eliminate small bars.",
+          "status": "stored-only"
+        },
+        {
+          "key": "zoom.crop",
+          "en": "crop black bars",
+          "zh": "裁剪黑边",
+          "type": "b",
+          "value": false,
+          "desc": "仅需要时开启。",
+          "english": "Remove detected encoded borders.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "chroma",
+      "group": "scaling",
+      "en": "chroma upscaling",
+      "zh": "色度上采样",
+      "src": "R1/R2",
+      "rows": [
+        {
+          "key": "chroma.algorithm",
+          "en": "chroma upscaling algorithm",
+          "zh": "色度上采样算法",
+          "type": "s",
+          "value": [
+            "NGU",
+            "Nearest Neighbor",
+            "Bilinear",
+            "Cubic",
+            "Lanczos",
+            "Spline",
+            "Jinc",
+            "Bilateral",
+            "Reconstruction",
+            "super-xbr"
+          ],
+          "desc": "4:2:0到4:4:4；NGU AA中档或Jinc抗振铃，性能不足降级。",
+          "english": "Restore subsampled chroma; availability differs by build.",
+          "status": "stored-only"
+        },
+        {
+          "key": "chroma.quality",
+          "en": "NGU quality",
+          "zh": "NGU 质量",
+          "type": "s",
+          "value": [
+            "medium",
+            "low",
+            "high",
+            "very high"
+          ],
+          "desc": "中档先测，非越高越好。",
+          "english": "Neural/edge-aware scaler quality tier.",
+          "status": "stored-only"
+        },
+        {
+          "key": "chroma.taps",
+          "en": "filter taps",
+          "zh": "滤波抽头",
+          "type": "s",
+          "value": [
+            "3",
+            "2",
+            "4",
+            "8"
+          ],
+          "desc": "按核适用，3-tap作为起点；不表示全部原版档位。",
+          "english": "Only applicable to selected kernels.",
+          "status": "stored-only"
+        },
+        {
+          "key": "chroma.sharp",
+          "en": "bicubic sharpness",
+          "zh": "Bicubic 锐度",
+          "type": "n",
+          "value": 60,
+          "desc": "60 为候选值，具体档位需核对。",
+          "english": "Bicubic tuning; actual choices vary.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "chroma.aring",
+          "en": "activate anti-ringing filter",
+          "zh": "抗振铃",
+          "type": "b",
+          "value": true,
+          "desc": "Lanczos/Jinc等适用时开启。",
+          "english": "Reduce interpolation overshoot.",
+          "status": "stored-only"
+        },
+        {
+          "key": "chroma.nguVariant",
+          "en": "NGU variant",
+          "zh": "NGU 类型",
+          "type": "s",
+          "value": [
+            "Anti-Alias",
+            "Sharp",
+            "Standard",
+            "Soft"
+          ],
+          "desc": "NGU 家族的重建策略；选项随版本变化。",
+          "english": "NGU reconstruction variant; build-dependent.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "chroma.superres",
+          "en": "activate SuperRes filter",
+          "zh": "启用 SuperRes",
+          "type": "b",
+          "value": false,
+          "desc": "色度重建精修。",
+          "english": "Chroma reconstruction refinement.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "chroma.superresStrength",
+          "en": "SuperRes strength",
+          "zh": "SuperRes 强度",
+          "type": "n",
+          "value": 3,
+          "desc": "越高越强；检查边缘伪影。",
+          "english": "Higher strength; inspect artifacts.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        }
+      ]
+    },
+    {
+      "id": "down",
+      "group": "scaling",
+      "en": "image downscaling",
+      "zh": "图像下采样",
+      "src": "R1/R2",
+      "rows": [
+        {
+          "key": "down.algorithm",
+          "en": "image downscaling algorithm",
+          "zh": "图像下采样算法",
+          "type": "s",
+          "value": [
+            "Cubic",
+            "Nearest Neighbor",
+            "Bilinear",
+            "DXVA2",
+            "Lanczos",
+            "Spline",
+            "Jinc",
+            "SSIM"
+          ],
+          "desc": "SSIM 1D质量/性能平衡，低算力Bicubic。",
+          "english": "Prefilter before decimation, preserve detail without aliasing.",
+          "status": "stored-only"
+        },
+        {
+          "key": "down.strength",
+          "en": "SSIM strength / sharpness",
+          "zh": "SSIM 强度/锐度",
+          "type": "s",
+          "value": [
+            "100%",
+            "50%",
+            "75%"
+          ],
+          "desc": "先100%对比，档位需核实。",
+          "english": "Version-dependent strength choices.",
+          "status": "stored-only"
+        },
+        {
+          "key": "down.linear",
+          "en": "scale in linear light",
+          "zh": "线性光缩放",
+          "type": "b",
+          "value": true,
+          "desc": "下采样优先测试开启；观察亮边。",
+          "english": "Avoid gamma-domain averaging bias.",
+          "status": "stored-only"
+        },
+        {
+          "key": "down.aring",
+          "en": "activate anti-ringing filter",
+          "zh": "抗振铃",
+          "type": "b",
+          "value": true,
+          "desc": "适用核开启。",
+          "english": "Limit overshoot where supported.",
+          "status": "stored-only"
+        },
+        {
+          "key": "down.cubic",
+          "en": "Cubic variant",
+          "zh": "Cubic 类型",
+          "type": "s",
+          "value": [
+            "Bicubic150"
+          ],
+          "desc": "截图可确认 Bicubic150；其他选项待核对。",
+          "english": "Bicubic150 observed; other variants pending verification.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "down.aringMode",
+          "en": "anti-ringing filter mode",
+          "zh": "抗振铃模式",
+          "type": "s",
+          "value": [
+            "relaxed"
+          ],
+          "desc": "截图确认 relaxed；其余选项待核对。",
+          "english": "Relaxed observed; other choices pending.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "down.bloat",
+          "en": "activate anti-bloating filter",
+          "zh": "启用抗膨胀",
+          "type": "b",
+          "value": false,
+          "desc": "抑制边缘过度扩张。",
+          "english": "Limit edge bloating.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "down.bloatStrength",
+          "en": "anti-bloating strength",
+          "zh": "抗膨胀强度",
+          "type": "s",
+          "value": [
+            "100%"
+          ],
+          "desc": "截图确认 100%；其他档位待核对。",
+          "english": "100% observed; other values pending.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        }
+      ]
+    },
+    {
+      "id": "up",
+      "group": "scaling",
+      "en": "image upscaling",
+      "zh": "图像上采样",
+      "src": "R1/R2",
+      "rows": [
+        {
+          "key": "up.algorithm",
+          "en": "image upscaling algorithm",
+          "zh": "图像上采样算法",
+          "type": "s",
+          "value": [
+            "NGU Sharp",
+            "NGU Anti-Alias",
+            "NGU Soft",
+            "NGU Standard",
+            "super-xbr",
+            "Bilinear",
+            "DXVA2",
+            "Cubic",
+            "Lanczos",
+            "Spline",
+            "Jinc"
+          ],
+          "desc": "真人先NGU Sharp/Standard，动画AA，性能不足Jinc。",
+          "english": "Reconstruct luma/detail on larger output.",
+          "status": "stored-only"
+        },
+        {
+          "key": "up.quality",
+          "en": "NGU doubling quality",
+          "zh": "NGU 倍增质量",
+          "type": "s",
+          "value": [
+            "medium",
+            "low",
+            "high",
+            "very high"
+          ],
+          "desc": "1080p→4K从中档开始。",
+          "english": "Cost rises with tier and resolution.",
+          "status": "stored-only"
+        },
+        {
+          "key": "up.double",
+          "en": "luma doubling policy",
+          "zh": "亮度倍增策略",
+          "type": "s",
+          "value": [
+            "let madVR decide",
+            "always - supersampling",
+            "never"
+          ],
+          "desc": "自动，避免不必要倍增。",
+          "english": "Choose when doubling is applied.",
+          "status": "stored-only"
+        },
+        {
+          "key": "up.chroma",
+          "en": "chroma doubling quality",
+          "zh": "色度倍增质量",
+          "type": "s",
+          "value": [
+            "let madVR decide",
+            "low",
+            "medium",
+            "high",
+            "very high"
+          ],
+          "desc": "自动，优先亮度质量。",
+          "english": "Chroma scaling within doubling pipeline.",
+          "status": "stored-only"
+        },
+        {
+          "key": "up.quad",
+          "en": "quadrupling policy",
+          "zh": "四倍增策略",
+          "type": "s",
+          "value": [
+            "let madVR decide",
+            "always",
+            "never"
+          ],
+          "desc": "自动，低分辨率测试。",
+          "english": "Potentially expensive multi-stage upscale.",
+          "status": "stored-only"
+        },
+        {
+          "key": "up.quadq",
+          "en": "quadrupling quality",
+          "zh": "四倍增质量",
+          "type": "s",
+          "value": [
+            "medium",
+            "low",
+            "high",
+            "very high"
+          ],
+          "desc": "中档起步。",
+          "english": "High cost at large scale factors.",
+          "status": "stored-only"
+        },
+        {
+          "key": "up.upafter",
+          "en": "upscaling after doubling",
+          "zh": "倍增后上采样",
+          "type": "s",
+          "value": [
+            "let madVR decide",
+            "Lanczos3 AR",
+            "Bicubic60 AR",
+            "Jinc AR",
+            "Bilinear"
+          ],
+          "desc": "Jinc或低算力Bicubic。",
+          "english": "Finish arbitrary output size.",
+          "status": "stored-only"
+        },
+        {
+          "key": "up.downafter",
+          "en": "downscaling after doubling",
+          "zh": "倍增后下采样",
+          "type": "s",
+          "value": [
+            "let madVR decide",
+            "use \"image downscaling\" settings",
+            "SSIM 1D",
+            "SSIM 2D",
+            "Bicubic"
+          ],
+          "desc": "SSIM 1D 起步。",
+          "english": "Resample overscaled image to target.",
+          "status": "stored-only"
+        },
+        {
+          "key": "up.aring",
+          "en": "activate anti-ringing filter",
+          "zh": "抗振铃",
+          "type": "b",
+          "value": true,
+          "desc": "适用时开启。",
+          "english": "Applicable kernels only.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "refine",
+      "group": "scaling",
+      "en": "upscaling refinement",
+      "zh": "上采样后精修",
+      "src": "R1/R2",
+      "rows": [
+        {
+          "key": "refine.sharp",
+          "en": "sharpen edges",
+          "zh": "边缘锐化",
+          "type": "b",
+          "value": false,
+          "desc": "原盘关闭；软片源低强度。",
+          "english": "Enhance edge transitions.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.sharpval",
+          "en": "sharpen edges strength",
+          "zh": "边缘锐化强度",
+          "type": "n",
+          "value": 1.0,
+          "desc": "启用后从1或更低测试。",
+          "english": "Conservative starting value if enabled.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "refine.crisp",
+          "en": "crispen edges",
+          "zh": "边缘清晰化",
+          "type": "b",
+          "value": false,
+          "desc": "避免与其他锐化叠加。",
+          "english": "Increase local edge definition.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.crispval",
+          "en": "crispen edges strength",
+          "zh": "边缘清晰化强度",
+          "type": "n",
+          "value": 1.0,
+          "desc": "低强度 A/B。",
+          "english": "Strength of edge enhancement.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "refine.thin",
+          "en": "thin edges",
+          "zh": "细化边缘",
+          "type": "b",
+          "value": false,
+          "desc": "动画线条需谨慎。",
+          "english": "Reduce apparent edge thickness.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.thinval",
+          "en": "thin edges strength",
+          "zh": "细化边缘强度",
+          "type": "n",
+          "value": 1.0,
+          "desc": "从低强度开始。",
+          "english": "Strength of line thinning.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "refine.detail",
+          "en": "enhance detail",
+          "zh": "增强细节",
+          "type": "b",
+          "value": false,
+          "desc": "防止颗粒/噪声增强。",
+          "english": "Increase local high-frequency contrast.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.detailval",
+          "en": "enhance detail strength",
+          "zh": "细节增强强度",
+          "type": "n",
+          "value": 1.0,
+          "desc": "低强度起步。",
+          "english": "Strength of detail enhancement.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "refine.luma",
+          "en": "LumaSharpen",
+          "zh": "亮度锐化",
+          "type": "b",
+          "value": false,
+          "desc": "不要与多种锐化同时使用。",
+          "english": "Luma-domain sharpening.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.lumaval",
+          "en": "LumaSharpen strength",
+          "zh": "亮度锐化强度",
+          "type": "n",
+          "value": 0.65,
+          "desc": "截图0.65；非统一默认。",
+          "english": "Observed example strength.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "refine.adapt",
+          "en": "AdaptiveSharpen",
+          "zh": "自适应锐化",
+          "type": "b",
+          "value": false,
+          "desc": "低质量片源测试。",
+          "english": "Content-adaptive sharpening.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.adaptval",
+          "en": "AdaptiveSharpen strength",
+          "zh": "自适应锐化强度",
+          "type": "n",
+          "value": 0.5,
+          "desc": "截图0.5。",
+          "english": "Observed example strength.",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "refine.linear",
+          "en": "linear light",
+          "zh": "线性光处理",
+          "type": "b",
+          "value": true,
+          "desc": "按算法支持，开启作为起点。",
+          "english": "Work in linear light where available.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.bloat",
+          "en": "activate anti-bloating filter",
+          "zh": "防边缘膨胀",
+          "type": "b",
+          "value": true,
+          "desc": "锐化时启用。",
+          "english": "Limit thickening from enhancement.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.bloatval",
+          "en": "anti-bloating strength",
+          "zh": "防膨胀强度",
+          "type": "s",
+          "value": [
+            "50%",
+            "25%",
+            "75%",
+            "100%"
+          ],
+          "desc": "50%起步；其他档位需版本确认。",
+          "english": "Constrain edge expansion.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.aring",
+          "en": "activate anti-ringing filter",
+          "zh": "抗振铃",
+          "type": "b",
+          "value": true,
+          "desc": "锐化时启用。",
+          "english": "Limit overshoot and undershoot.",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.grain",
+          "en": "add grain",
+          "zh": "添加颗粒",
+          "type": "b",
+          "value": false,
+          "english": "Add texture after scaling.",
+          "desc": "默认关闭，避免引入虚假纹理。",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.grainval",
+          "en": "grain strength",
+          "zh": "颗粒强度",
+          "type": "n",
+          "value": 1,
+          "english": "Adjust added grain.",
+          "desc": "低档对比。",
+          "status": "stored-only",
+          "step": "any"
+        },
+        {
+          "key": "refine.once",
+          "en": "refine only once after upscaling is complete",
+          "zh": "缩放结束后仅精修一次",
+          "type": "b",
+          "value": true,
+          "english": "Avoid repeated sharpening in multi-stage scaling.",
+          "desc": "优先只执行一次；实际标签因版本而异。",
+          "status": "stored-only"
+        },
+        {
+          "key": "refine.soft",
+          "en": "soften edges",
+          "zh": "柔化边缘",
+          "type": "b",
+          "value": false,
+          "desc": "减轻过硬轮廓。",
+          "english": "Soften hard edges.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "refine.softval",
+          "en": "soften edges strength",
+          "zh": "柔化强度",
+          "type": "n",
+          "value": 2,
+          "desc": "调节柔化程度。",
+          "english": "Softening strength.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "refine.superres",
+          "en": "SuperRes",
+          "zh": "SuperRes 精修",
+          "type": "b",
+          "value": false,
+          "desc": "缩放后精修。",
+          "english": "Post-upscale refinement.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "refine.superresStrength",
+          "en": "SuperRes strength",
+          "zh": "SuperRes 强度",
+          "type": "n",
+          "value": 3,
+          "desc": "逐步调节，检查伪影。",
+          "english": "Tune incrementally.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "refine.superresLinear",
+          "en": "SuperRes linear light",
+          "zh": "SuperRes 线性光",
+          "type": "b",
+          "value": false,
+          "desc": "线性光域处理。",
+          "english": "Process in linear light.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        },
+        {
+          "key": "refine.superresAR",
+          "en": "SuperRes anti-ringing",
+          "zh": "SuperRes 抗振铃",
+          "type": "b",
+          "value": false,
+          "desc": "抑制振铃。",
+          "english": "Suppress ringing.",
+          "status": "stored-only",
+          "source": "Public madVR screenshot; native range not verified"
+        }
+      ]
+    },
+    {
+      "id": "motion",
+      "group": "rendering",
+      "en": "smooth motion",
+      "zh": "平滑运动",
+      "src": "R1/R2",
+      "rows": [
+        {
+          "key": "motion.enable",
+          "en": "enable smooth motion frame rate conversion",
+          "zh": "启用平滑运动帧率转换",
+          "type": "b",
+          "value": false,
+          "desc": "帧率不匹配时混合帧；不是运动补偿插帧。",
+          "english": "Temporal frame blending, not optical-flow interpolation.",
+          "status": "stored-only"
+        },
+        {
+          "key": "motion.mode",
+          "en": "activation policy",
+          "zh": "启用条件",
+          "type": "s",
+          "value": [
+            "only if there would be motion judder without it",
+            "or if refresh rate is an exact multiple",
+            "always"
+          ],
+          "desc": "仅不匹配导致抖动时启用；整倍频不必强开。",
+          "english": "Prefer matching display modes; activate only for judder.",
+          "status": "stored-only"
+        }
+      ]
+    },
+    {
+      "id": "dither",
+      "group": "rendering",
+      "en": "dithering",
+      "zh": "抖动量化",
+      "src": "R1",
+      "rows": [
+        {
+          "key": "dither.algorithm",
+          "en": "dithering algorithm",
+          "zh": "抖动算法",
+          "type": "s",
+          "value": [
+            "Ordered Dithering",
+            "None",
+            "Random Dithering",
+            "Error Diffusion - option 1",
+            "Error Diffusion - option 2"
+          ],
+          "desc": "Ordered性能好；有余量比较ED1/ED2；不建议None。",
+          "english": "Reduce visible quantization error.",
+          "status": "stored-only"
+        },
+        {
+          "key": "dither.colored",
+          "en": "use colored noise",
+          "zh": "彩色噪声",
+          "type": "b",
+          "value": false,
+          "desc": "默认关闭，比较彩噪与亮度噪声。",
+          "english": "Redistribute quantization noise across color channels.",
+          "status": "stored-only"
+        },
+        {
+          "key": "dither.change",
+          "en": "change dither for every frame",
+          "zh": "逐帧改变抖动",
+          "type": "b",
+          "value": true,
+          "desc": "开启起步，静态画面噪点明显再测试。",
+          "english": "Hide stationary patterns; may increase perceived noise.",
+          "status": "stored-only"
+        }
+      ]
+    }
+  ],
+  "schema_version": 5
+}

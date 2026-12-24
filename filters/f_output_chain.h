@@ -53,6 +53,7 @@ struct mp_output_chain *mp_output_chain_create(struct mp_filter *parent,
 // For type==MP_OUTPUT_CHAIN_VIDEO only.
 struct vo;
 void mp_output_chain_set_vo(struct mp_output_chain *p, struct vo *vo);
+void mp_output_chain_set_seek_preroll_end(struct mp_output_chain *p, double pts);
 
 // Set the AO. The AO format will be used to determine the filter chain output.
 // The API user may be asked to update the AO midstream if ao_needs_update is

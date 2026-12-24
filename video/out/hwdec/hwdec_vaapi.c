@@ -36,6 +36,39 @@
 #include "mpv/render_gl.h"
 #endif
 
+#if HAVE_VAAPI_DRM && HAVE_VULKAN && defined(__linux__)
+#include <sys/sysmacros.h>
+#include <xf86drm.h>
+#include "video/out/vulkan/context.h"
+
+static struct mp_vaapi_ctx *create_vulkan_vaapi(struct ra_hwdec *hw)
+{
+    struct mpvk_ctx *vk = ra_vk_ctx_get(hw->ra_ctx);
+    if (!vk)
+        return NULL;
+    VkPhysicalDeviceDrmPropertiesEXT drm = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT,
+    };
+    VkPhysicalDeviceProperties2 props = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &drm,
+    };
+    vkGetPhysicalDeviceProperties2(vk->vulkan->phys_device, &props);
+    drmDevice *device = NULL;
+    if (!drm.hasRender ||
+        drmGetDeviceFromDevId(makedev(drm.renderMajor, drm.renderMinor), 0, &device))
+        return NULL;
+    struct mp_vaapi_ctx *ctx = NULL;
+    if (device->available_nodes & (1 << DRM_NODE_RENDER)) {
+        const char *path = device->nodes[DRM_NODE_RENDER];
+        MP_VERBOSE(hw, "Trying VAAPI on Vulkan render node %s.\n", path);
+        ctx = va_initialize_drm_device(path, hw->log, true);
+    }
+    drmFreeDevice(&device);
+    return ctx;
+}
+#endif
+
 #if HAVE_VAAPI_X11
 #include <va/va_x11.h>
 
@@ -179,17 +212,22 @@ static int init(struct ra_hwdec *hw)
         return -1;
     }
 
-    p->display = create_native_va_display(hw->ra_ctx->ra, hw->log);
-    if (!p->display) {
-        MP_VERBOSE(hw, "Could not create a VA display.\n");
-        return -1;
-    }
-
-    p->ctx = va_initialize(p->display, hw->log, true);
+#if HAVE_VAAPI_DRM && HAVE_VULKAN && defined(__linux__)
+    p->ctx = create_vulkan_vaapi(hw);
+#endif
     if (!p->ctx) {
-        vaTerminate(p->display);
-        return -1;
+        VADisplay display = create_native_va_display(hw->ra_ctx->ra, hw->log);
+        if (display) {
+            p->ctx = va_initialize(display, hw->log, true);
+            if (!p->ctx)
+                vaTerminate(display);
+        }
+        if (!p->ctx) {
+            MP_VERBOSE(hw, "Could not initialize a VA display.\n");
+            return -1;
+        }
     }
+    p->display = p->ctx->display;
     if (!p->ctx->av_device_ref) {
         MP_VERBOSE(hw, "libavutil vaapi code rejected the driver?\n");
         return -1;

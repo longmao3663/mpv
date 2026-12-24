@@ -186,7 +186,7 @@ bool va_guess_if_emulated(struct mp_vaapi_ctx *ctx)
 }
 
 struct va_native_display {
-    void (*create)(struct mp_log *log, VADisplay **out_display,
+    void (*create)(struct mp_log *log, VADisplay *out_display,
                    void **out_native_ctx, const char *path);
     void (*destroy)(void *native_ctx);
 };
@@ -200,7 +200,7 @@ static void x11_destroy(void *native_ctx)
     XCloseDisplay(native_ctx);
 }
 
-static void x11_create(struct mp_log *log, VADisplay **out_display,
+static void x11_create(struct mp_log *log, VADisplay *out_display,
                        void **out_native_ctx, const char *path)
 {
     void *native_display = XOpenDisplay(NULL);
@@ -223,7 +223,7 @@ static const struct va_native_display disp_x11 = {
 #if HAVE_VAAPI_WIN32
 #include <va/va_win32.h>
 
-static void win32_create(struct mp_log *log, VADisplay **out_display,
+static void win32_create(struct mp_log *log, VADisplay *out_display,
                          void **out_native_ctx, const char *path)
 {
     LUID *luid = NULL;
@@ -261,7 +261,7 @@ static void drm_destroy(void *native_ctx)
     talloc_free(ctx);
 }
 
-static void drm_create(struct mp_log *log, VADisplay **out_display,
+static void drm_create(struct mp_log *log, VADisplay *out_display,
                        void **out_native_ctx, const char *path)
 {
     int drm_fd = open(path, O_RDWR | O_CLOEXEC);
@@ -284,6 +284,25 @@ static const struct va_native_display disp_drm = {
     .create = drm_create,
     .destroy = drm_destroy,
 };
+
+struct mp_vaapi_ctx *va_initialize_drm_device(const char *path, struct mp_log *log,
+                                             bool probing)
+{
+    VADisplay display = NULL;
+    void *native_ctx = NULL;
+    drm_create(log, &display, &native_ctx, path);
+    if (!display)
+        return NULL;
+    struct mp_vaapi_ctx *ctx = va_initialize(display, log, probing);
+    if (!ctx) {
+        vaTerminate(display);
+        drm_destroy(native_ctx);
+        return NULL;
+    }
+    ctx->native_ctx = native_ctx;
+    ctx->destroy_native_ctx = drm_destroy;
+    return ctx;
+}
 #endif
 
 static const struct va_native_display *const native_displays[] = {
@@ -306,7 +325,7 @@ static struct AVBufferRef *va_create_standalone(struct mpv_global *global,
     struct vaapi_opts *opts = mp_get_config_group(NULL, global, &vaapi_conf);
 
     for (int n = 0; native_displays[n]; n++) {
-        VADisplay *display = NULL;
+        VADisplay display = NULL;
         void *native_ctx = NULL;
         native_displays[n]->create(global->log, &display, &native_ctx, opts->path);
         if (display) {

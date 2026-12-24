@@ -1753,6 +1753,7 @@ static int demux_mkv_open_video(demuxer_t *demuxer, mkv_track_t *track, int idx)
     }
 
     mkv_demuxer_t *mkv_d = demuxer->priv;
+    sh_v->timestamp_step = mkv_d->tc_scale / 1e9;
 
     // The Matroska specification mandates that the PAR is calculated after
     // cropping. However, most files on the internet do not follow this, as it

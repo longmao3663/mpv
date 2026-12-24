@@ -409,6 +409,9 @@ struct mp_stream_info {
     bool rotate90;
     bool force_swdec;
     struct vo *dr_vo; // for calling vo_get_image()
+
+    // Frames below this PTS are hidden during a forward exact seek.
+    double seek_preroll_end; // MP_NOPTS_VALUE when there is no such boundary
 };
 
 // Search for a parent filter (including f) that has this set, and return it.

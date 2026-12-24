@@ -18,7 +18,15 @@
 #ifndef MP_WIN32_DISPLAYCONFIG_H_
 #define MP_WIN32_DISPLAYCONFIG_H_
 
+#include <stdbool.h>
 #include <wchar.h>
+
+struct mp_w32_display_timing {
+    int width, height;
+    double refresh_hz;
+};
+
+bool mp_w32_displayconfig_get_target(const wchar_t *device, struct mp_w32_display_timing *timing);
 
 // Given a GDI monitor device name, get the precise refresh rate using the
 // Windows 7 DisplayConfig API. Returns 0.0 on failure.

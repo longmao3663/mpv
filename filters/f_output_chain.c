@@ -337,6 +337,7 @@ static void output_chain_reset(struct mp_filter *f)
     p->public.ao_needs_update = false;
 
     p->public.got_output_eof = false;
+    p->stream_info.seek_preroll_end = MP_NOPTS_VALUE;
 }
 
 void mp_output_chain_reset_harder(struct mp_output_chain *c)
@@ -400,6 +401,12 @@ void mp_output_chain_set_vo(struct mp_output_chain *c, struct vo *vo)
     p->stream_info.dr_vo = vo;
     p->vo = vo;
     update_output_caps(p);
+}
+
+void mp_output_chain_set_seek_preroll_end(struct mp_output_chain *c, double pts)
+{
+    struct chain *p = c->f->priv;
+    p->stream_info.seek_preroll_end = pts;
 }
 
 void mp_output_chain_set_el_stream(struct mp_output_chain *c,
@@ -701,6 +708,7 @@ static void create_video_things(struct chain *p)
     p->stream_info.priv = p;
     p->stream_info.get_display_fps = get_display_fps;
     p->stream_info.get_display_res = get_display_res;
+    p->stream_info.seek_preroll_end = MP_NOPTS_VALUE;
 
     p->f->stream_info = &p->stream_info;
 

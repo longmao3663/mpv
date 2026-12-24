@@ -330,11 +330,51 @@ endif
 
 darwin = host_machine.system() == 'darwin'
 win32 = host_machine.system() == 'cygwin' or host_machine.system() == 'windows'
+linux = host_machine.system() == 'linux'
 posix = not win32
 
 features += {'darwin': darwin}
 features += {'posix': posix}
 features += {'dos-paths': win32, 'win32': win32}
+fs = import('fs')
+hdr210_opt = get_option('hdr210')
+hdr210_supported = win32 or linux
+hdr210 = hdr210_opt.require(hdr210_supported,
+                            error_message: 'HDR210 requires Windows or Linux')
+features += {'hdr210': false}
+hdr210_vk_header = false
+if not hdr210.disabled()
+    hdr210_sdk = get_option('hdr210-sdk')
+    sdk_required = hdr210.enabled() or hdr210_sdk != ''
+    if hdr210_sdk == ''
+        hdr210_sdk = meson.project_source_root() / '..' / 'hdr210-gpu'
+        if win32
+            hdr210_sdk = hdr210_sdk / 'sdk'
+        endif
+    endif
+    hdr210_headers = hdr210_sdk / 'include'
+    if win32
+        hdr210_library = hdr210_sdk / 'lib' / 'libmadvr.dll.a'
+        hdr210_header = 'hdr210_gpu.h'
+    else
+        hdr210_library = hdr210_sdk / 'lib' / 'libmadvr.so'
+        hdr210_header = 'hdr210_gpu_common.h'
+    endif
+    hdr210_complete = (fs.is_file(hdr210_headers / hdr210_header) and
+                       fs.is_file(hdr210_library))
+    if hdr210_complete
+        dependencies += declare_dependency(compile_args: ['-I' + hdr210_headers],
+                                            link_args: [hdr210_library])
+        sources += files('video/filter/vf_madvr_hdr210.c')
+        if win32
+            dependencies += cc.find_library('ws2_32')
+        endif
+        features += {'hdr210': true}
+        hdr210_vk_header = fs.is_file(hdr210_headers / 'hdr210_gpu_vk.h')
+    elif sdk_required
+        error('HDR210 SDK incomplete. Set -Dhdr210-sdk to the libmadvr SDK install prefix.')
+    endif
+endif
 
 mswin_flags = ['-D_WIN32_WINNT=0x0A00', '-DWINVER=0x0A00', '-DUNICODE',
                '-DCOBJMACROS', '-DINITGUID', '-DNOMINMAX',
@@ -777,6 +817,11 @@ if features['lua']
 endif
 if not features['lua'] and lua_opt == 'enabled'
      error('Lua enabled but no suitable Lua version could be found!')
+endif
+
+features += {'hdr210-remote': features['hdr210'] and features['lua']}
+if features['hdr210-remote']
+    subdir('player/hdr210_remote')
 endif
 
 rubberband = dependency('rubberband', version: '>= 1.8.0', required: get_option('rubberband'))
@@ -1362,6 +1407,8 @@ if features['vulkan']
                      'video/filter/vf_gpu_vulkan.c')
 endif
 
+features += {'hdr210-vulkan': features['hdr210'] and features['vulkan'] and hdr210_vk_header}
+
 if features['vulkan'] and features['android']
     sources += files('video/out/vulkan/context_android.c')
 endif
@@ -1896,8 +1943,34 @@ if get_option('cplayer')
     install_data('etc/mpv-symbolic.svg', install_tag: 'xdg',
                  install_dir: join_paths(hicolor_dir, 'symbolic', 'apps'))
 
+    mpv_install_rpath = ''
+    mpv_link_args = []
+    if linux and features['hdr210']
+        install_data(hdr210_library, install_dir: get_option('libdir'),
+                    follow_symlinks: true)
+        libplacebo_libdir = libplacebo.get_variable(pkgconfig: 'libdir', default_value: '')
+        if libplacebo_libdir != ''
+            libplacebo_abi = libplacebo.version().split('.')[1]
+            libplacebo_library = libplacebo_libdir / ('libplacebo.so.' + libplacebo_abi)
+            if fs.is_file(libplacebo_library)
+                install_data(libplacebo_library, install_dir: get_option('libdir'))
+            endif
+        endif
+        hdr210_license = hdr210_sdk / 'share' / 'doc' / 'libmadvr' / 'LICENSE.LGPL'
+        if fs.is_file(hdr210_license)
+            install_data(hdr210_license,
+                         install_dir: join_paths(datadir, 'doc', 'mpv', 'licenses'),
+                         rename: 'libmadvr-LICENSE.LGPL')
+        endif
+        mpv_install_rpath = join_paths('$ORIGIN', '..', get_option('libdir'))
+        # Keep the package lib directory visible while resolving indirect
+        # dependencies such as libdvdnav -> libdvdread.
+        mpv_link_args += cc.get_supported_link_arguments('-Wl,--disable-new-dtags')
+    endif
     mpv = executable('mpv', main_fn_source, objects: libmpv.extract_all_objects(recursive: true), dependencies: dependencies,
-                     win_subsystem: get_option('win32-subsystem'), install: true)
+                     win_subsystem: get_option('win32-subsystem'), install: true,
+                     link_args: mpv_link_args,
+                     install_rpath: mpv_install_rpath)
 
     if win32
         if get_option('win32-subsystem') != 'console'
@@ -1959,6 +2032,8 @@ summary({'cocoa': features['cocoa'] and features['swift'],
          'curl': features['libcurl'],
          'd3d11': features['d3d11'],
          'drm': features['drm'],
+         'hdr210': features['hdr210'],
+         'hdr210-vulkan': features['hdr210-vulkan'],
          'javascript': features['javascript'],
          'libmpv': get_option('libmpv'),
          'lua': features['lua'],

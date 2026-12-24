@@ -1,0 +1,1064 @@
+{
+  "defaults": {
+    "tone_mapping_mode": 1,
+    "hdr_highlight_recovery": 0,
+    "hdr_highlight_recovery_strength": 100,
+    "baked_in_desat": 5,
+    "highlight_sat": 4,
+    "ictcp_degamma": 2.2,
+    "source_peak_limit": 4000,
+    "shadow_recovery": 1,
+    "shadow_adaptive": false,
+    "shadow_adaptive_percent": 10,
+    "shadow_adaptive_nits": 1,
+    "contrast_recovery": 14,
+    "contrast_limit_enabled": true,
+    "contrast_limit_min": 0,
+    "contrast_limit_max": 100,
+    "display_saturation_delta": 0,
+    "output_bit_depth": 0,
+    "output_levels": -1,
+    "luma_down": 11,
+    "luma_down_linear": false,
+    "luma_down_antiring": 0,
+    "ssim_antibloat": 0,
+    "native_work_4k": false,
+    "follow_window": false,
+    "smooth_motion_enabled": false,
+    "smooth_motion_mode": "avoidJudder",
+    "measure_peak": 80,
+    "controller_base": 80,
+    "controller_minimum": 100,
+    "controller_target_multiplier": 50,
+    "controller_temporal_ms": 1000,
+    "peak": 80,
+    "gamma": 2.2,
+    "saturation_delta": 0,
+    "hue_degrees": 0,
+    "finalstep": true,
+    "native_out_w": 1589,
+    "native_out_h": 894,
+    "calibration_mode": "disabled",
+    "calibration.prim": "BT.709",
+    "calibration_curve": "power",
+    "gamma_enable": false,
+    "gamma_transfer": "power",
+    "gamma_target_value": 2.2,
+    "hdr.mode": "tone map HDR using pixel shaders",
+    "hdr.output": false,
+    "hdr.metadata": true
+  },
+  "fields": [
+    {
+      "key": "tone_mapping_mode",
+      "label": "渲染路径",
+      "unit": "",
+      "min": 0,
+      "max": 1,
+      "kind": "tone_mapping_mode",
+      "ictcp": false,
+      "original": "HDR210 mapping algorithm",
+      "choices": [
+        [
+          1,
+          "Mode 1"
+        ],
+        [
+          0,
+          "ICtCp"
+        ]
+      ]
+    },
+    {
+      "key": "measure_peak",
+      "label": "TV2 测量峰值",
+      "unit": "nit",
+      "min": 50,
+      "max": 500,
+      "kind": "number",
+      "ictcp": false,
+      "original": "Measurement peak",
+      "option": "measure-peak-nits"
+    },
+    {
+      "key": "source_peak_limit",
+      "label": "片源峰值裁剪",
+      "unit": "nit",
+      "min": 1,
+      "max": 10000,
+      "kind": "integer",
+      "ictcp": false,
+      "original": "Source peak limit",
+      "option": "source-peak-limit-nits"
+    },
+    {
+      "key": "controller_base",
+      "label": "动态目标基准",
+      "unit": "nit",
+      "min": 50,
+      "max": 500,
+      "kind": "integer",
+      "ictcp": false,
+      "original": "Controller base brightness",
+      "option": "controller-base-nits"
+    },
+    {
+      "key": "controller_minimum",
+      "label": "动态目标下限",
+      "unit": "nit",
+      "min": 1,
+      "max": 10000,
+      "kind": "integer",
+      "ictcp": false,
+      "original": "Controller minimum",
+      "option": "controller-minimum-nits"
+    },
+    {
+      "key": "controller_target_multiplier",
+      "label": "DTN 数值",
+      "unit": "",
+      "min": 0,
+      "max": 1000,
+      "kind": "integer",
+      "ictcp": false,
+      "v5_key": "hdradv.dtn",
+      "original": "dynamic target nits value",
+      "option": "controller-target-multiplier"
+    },
+    {
+      "key": "contrast_recovery",
+      "label": "对比度恢复",
+      "unit": "",
+      "min": 0,
+      "max": 16,
+      "kind": "contrast",
+      "ictcp": false,
+      "v5_key": "hdradv.cr",
+      "original": "contrast recovery",
+      "choices": [
+        [
+          0,
+          "关闭 / disabled"
+        ],
+        [
+          1,
+          "Manni's L80"
+        ],
+        [
+          2,
+          "Soulnight's Mirror"
+        ],
+        [
+          3,
+          "Neo-XP's Equalizer"
+        ],
+        [
+          4,
+          "Fer15's old Medium"
+        ],
+        [
+          5,
+          "Neo-XP's 1.0 High"
+        ],
+        [
+          6,
+          "Log Very Low"
+        ],
+        [
+          7,
+          "Log Very Low - Low"
+        ],
+        [
+          8,
+          "Log Low"
+        ],
+        [
+          9,
+          "Log Low - Medium"
+        ],
+        [
+          10,
+          "Log Medium"
+        ],
+        [
+          11,
+          "Log Medium - High"
+        ],
+        [
+          12,
+          "Log High"
+        ],
+        [
+          13,
+          "Log High - Very High"
+        ],
+        [
+          14,
+          "Log Very High"
+        ],
+        [
+          15,
+          "Log Very Very Low"
+        ],
+        [
+          16,
+          "Log Very Very Very Low"
+        ]
+      ],
+      "option": "contrast-recovery"
+    },
+    {
+      "key": "contrast_limit_enabled",
+      "label": "限制对比度恢复",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "boolean",
+      "ictcp": false,
+      "original": "Limit contrast recovery slope",
+      "option": "contrast-limit-enabled"
+    },
+    {
+      "key": "contrast_limit_min",
+      "label": "对比度恢复下限",
+      "unit": "%",
+      "min": 0,
+      "max": 10000,
+      "kind": "integer",
+      "ictcp": false,
+      "original": "Minimum contrast recovery slope",
+      "option": "contrast-limit-min"
+    },
+    {
+      "key": "contrast_limit_max",
+      "label": "对比度恢复上限",
+      "unit": "%",
+      "min": 0,
+      "max": 10000,
+      "kind": "integer",
+      "ictcp": false,
+      "original": "Maximum contrast recovery slope",
+      "option": "contrast-limit-max"
+    },
+    {
+      "key": "controller_temporal_ms",
+      "label": "曲线历史窗口",
+      "unit": "ms",
+      "min": 0,
+      "max": 1000,
+      "kind": "integer",
+      "ictcp": false,
+      "original": "Curve history",
+      "option": "controller-temporal-ms"
+    },
+    {
+      "key": "shadow_recovery",
+      "label": "暗部恢复",
+      "unit": "",
+      "min": 0,
+      "max": 6,
+      "kind": "shadow",
+      "ictcp": false,
+      "v5_key": "hdradv.sr",
+      "original": "shadow recovery",
+      "choices": [
+        [
+          0,
+          "关闭 / Off"
+        ],
+        [
+          1,
+          "低 / Low"
+        ],
+        [
+          2,
+          "中 / Medium"
+        ],
+        [
+          3,
+          "高 / High"
+        ],
+        [
+          4,
+          "很高 / Very high"
+        ],
+        [
+          5,
+          "极高 / Ultra high"
+        ],
+        [
+          6,
+          "最强 / Maximum"
+        ]
+      ],
+      "v5_choices": [
+        [
+          "低 / low",
+          1
+        ],
+        [
+          "禁用 / disabled",
+          0
+        ]
+      ],
+      "option": "shadow-recovery"
+    },
+    {
+      "key": "shadow_adaptive",
+      "label": "暗部恢复触发限制",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "boolean",
+      "ictcp": false,
+      "v5_key": "hdradv.srlimit",
+      "original": "do shadow recovery only if at least",
+      "option": "shadow-adaptive"
+    },
+    {
+      "key": "shadow_adaptive_percent",
+      "label": "暗像素比例（%）",
+      "unit": "%",
+      "min": 0,
+      "max": 10000,
+      "kind": "integer",
+      "ictcp": false,
+      "v5_key": "hdradv.srpct",
+      "original": "dark pixels percentage",
+      "option": "shadow-adaptive-percent"
+    },
+    {
+      "key": "shadow_adaptive_nits",
+      "label": "暗像素亮度阈值（nits）",
+      "unit": "nit",
+      "min": 0,
+      "max": 10000,
+      "kind": "integer",
+      "ictcp": false,
+      "v5_key": "hdradv.srnits",
+      "original": "pixels are below nits",
+      "option": "shadow-adaptive-nits"
+    },
+    {
+      "key": "hdr_highlight_recovery",
+      "label": "高光细节恢复",
+      "unit": "",
+      "min": 0,
+      "max": 5,
+      "kind": "highlight_recovery",
+      "ictcp": true,
+      "v5_key": "hdr.hr",
+      "original": "highlight recovery",
+      "choices": [
+        [
+          0,
+          "关闭 / Off"
+        ],
+        [
+          1,
+          "1 档 / Level 1"
+        ],
+        [
+          2,
+          "2 档 / Level 2"
+        ],
+        [
+          3,
+          "3 档 / Level 3"
+        ],
+        [
+          4,
+          "4 档 / Level 4"
+        ],
+        [
+          5,
+          "5 档 / Level 5"
+        ]
+      ],
+      "v5_choices": [
+        [
+          "禁用 / disabled",
+          0
+        ]
+      ],
+      "option": "hdr-highlight-recovery"
+    },
+    {
+      "key": "hdr_highlight_recovery_strength",
+      "label": "高光恢复强度",
+      "unit": "%",
+      "min": 0,
+      "max": 100000,
+      "kind": "integer",
+      "ictcp": true,
+      "v5_key": "hdr.hrstrength",
+      "original": "highlight recovery strength",
+      "option": "hdr-highlight-recovery-strength"
+    },
+    {
+      "key": "baked_in_desat",
+      "label": "全局去饱和",
+      "unit": "",
+      "min": 0,
+      "max": 200,
+      "kind": "integer",
+      "ictcp": true,
+      "v5_key": "hdr.desat",
+      "original": "global desaturation",
+      "v5_choices": [
+        [
+          "50%（推荐） / 50% (recommended)",
+          5
+        ],
+        [
+          "禁用 / disabled",
+          0
+        ]
+      ],
+      "option": "baked-in-desat"
+    },
+    {
+      "key": "highlight_sat",
+      "label": "高光饱和度",
+      "unit": "",
+      "min": 0,
+      "max": 200,
+      "kind": "integer",
+      "ictcp": true,
+      "v5_key": "hdr.hsat",
+      "original": "highlight saturation",
+      "v5_choices": [
+        [
+          "均衡 / balanced",
+          4
+        ]
+      ],
+      "option": "highlight-sat"
+    },
+    {
+      "key": "ictcp_degamma",
+      "label": "Gamma 数值",
+      "unit": "",
+      "min": 1,
+      "max": 4,
+      "kind": "number",
+      "ictcp": false,
+      "v5_key": "calibration.gamma",
+      "original": "display gamma value",
+      "step": 0.01,
+      "option": "ictcp-degamma"
+    },
+    {
+      "key": "peak",
+      "label": "显示峰值亮度（nits）",
+      "unit": "nit",
+      "min": 50,
+      "max": 1000,
+      "kind": "integer",
+      "ictcp": false,
+      "v5_key": "hdr.dpl",
+      "original": "display peak luminance (nits)",
+      "option": "peak-nits"
+    },
+    {
+      "key": "gamma",
+      "label": "输出 Gamma",
+      "unit": "",
+      "min": 2.2,
+      "max": 2.4,
+      "kind": "gamma",
+      "ictcp": false,
+      "original": "Fixed-reference SDR Gamma",
+      "choices": [
+        [
+          2.2,
+          "2.20"
+        ],
+        [
+          2.4,
+          "2.40"
+        ]
+      ],
+      "option": "gamma"
+    },
+    {
+      "key": "output_bit_depth",
+      "label": "显示器位深",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "output_depth",
+      "ictcp": false,
+      "v5_key": "properties.bits",
+      "original": "native display bitdepth",
+      "choices": [
+        [
+          0,
+          "自动 / auto"
+        ],
+        [
+          8,
+          "8 位 / 8 bit"
+        ],
+        [
+          10,
+          "10 位 / 10 bit"
+        ]
+      ]
+    },
+    {
+      "key": "output_levels",
+      "label": "RGB 输出电平",
+      "unit": "",
+      "min": -1,
+      "max": 1,
+      "kind": "output_levels",
+      "ictcp": false,
+      "v5_key": "properties.levels",
+      "original": "the display expects the following RGB output levels",
+      "choices": [
+        [
+          -1,
+          "自动 / auto"
+        ],
+        [
+          0,
+          "PC 全范围 / PC levels (0-255)"
+        ],
+        [
+          1,
+          "TV 有限范围 / TV levels (16-235)"
+        ]
+      ]
+    },
+    {
+      "key": "luma_down",
+      "label": "图像下采样算法",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "luma_down",
+      "ictcp": false,
+      "v5_key": "down.algorithm",
+      "original": "image downscaling algorithm",
+      "choices": [
+        [
+          12,
+          "Mitchell-Netravali"
+        ],
+        [
+          3,
+          "Catmull-Rom"
+        ],
+        [
+          6,
+          "Bicubic50"
+        ],
+        [
+          7,
+          "Bicubic60"
+        ],
+        [
+          8,
+          "Bicubic75"
+        ],
+        [
+          9,
+          "Bicubic100"
+        ],
+        [
+          10,
+          "Bicubic125"
+        ],
+        [
+          11,
+          "Bicubic150"
+        ],
+        [
+          17,
+          "SoftCubic50"
+        ],
+        [
+          16,
+          "SoftCubic60"
+        ],
+        [
+          15,
+          "SoftCubic70"
+        ],
+        [
+          14,
+          "SoftCubic80"
+        ],
+        [
+          13,
+          "SoftCubic100"
+        ],
+        [
+          18,
+          "Lanczos3"
+        ],
+        [
+          19,
+          "Lanczos4"
+        ],
+        [
+          20,
+          "Spline36"
+        ],
+        [
+          21,
+          "Spline64"
+        ],
+        [
+          22,
+          "Jinc3"
+        ],
+        [
+          64,
+          "SSIM1D25"
+        ],
+        [
+          65,
+          "SSIM1D50"
+        ],
+        [
+          66,
+          "SSIM1D75"
+        ],
+        [
+          67,
+          "SSIM1D100"
+        ],
+        [
+          68,
+          "SSIM2D25"
+        ],
+        [
+          69,
+          "SSIM2D50"
+        ],
+        [
+          70,
+          "SSIM2D75"
+        ],
+        [
+          71,
+          "SSIM2D100"
+        ]
+      ],
+      "option": "luma-down"
+    },
+    {
+      "key": "luma_down_linear",
+      "label": "线性光缩放",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "boolean",
+      "ictcp": false,
+      "v5_key": "down.linear",
+      "original": "scale in linear light",
+      "option": "luma-down-linear"
+    },
+    {
+      "key": "luma_down_antiring",
+      "label": "抗振铃模式",
+      "unit": "",
+      "min": 0,
+      "max": 2,
+      "kind": "luma_antiring",
+      "ictcp": false,
+      "v5_key": "down.aringMode",
+      "original": "anti-ringing filter mode",
+      "choices": [
+        [
+          0,
+          "关闭 / off"
+        ],
+        [
+          1,
+          "严格 / strict"
+        ],
+        [
+          2,
+          "柔和 / soft"
+        ]
+      ],
+      "option": "luma-down-antiring"
+    },
+    {
+      "key": "ssim_antibloat",
+      "label": "抗膨胀强度",
+      "unit": "%",
+      "min": 0,
+      "max": 150,
+      "kind": "integer",
+      "ictcp": false,
+      "v5_key": "down.bloatStrength",
+      "original": "anti-bloating strength",
+      "option": "ssim-antibloat"
+    },
+    {
+      "key": "saturation_delta",
+      "label": "片源饱和度偏移",
+      "unit": "",
+      "min": -100,
+      "max": 200,
+      "kind": "integer",
+      "ictcp": false,
+      "original": "Source saturation offset",
+      "option": "saturation-delta"
+    },
+    {
+      "key": "display_saturation_delta",
+      "label": "饱和度",
+      "unit": "",
+      "min": -100,
+      "max": 200,
+      "kind": "integer",
+      "ictcp": false,
+      "v5_key": "gamma.sat",
+      "original": "saturation"
+    },
+    {
+      "key": "hue_degrees",
+      "label": "色相",
+      "unit": "°",
+      "min": -180,
+      "max": 180,
+      "kind": "integer",
+      "ictcp": false,
+      "v5_key": "gamma.hue",
+      "original": "hue",
+      "option": "hue-degrees"
+    },
+    {
+      "key": "finalstep",
+      "label": "抖动算法",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "boolean",
+      "ictcp": false,
+      "v5_key": "dither.algorithm",
+      "original": "dithering algorithm",
+      "choices": [
+        [
+          true,
+          "有序抖动 / Ordered Dithering (FinalStep)"
+        ],
+        [
+          false,
+          "使用输出端抖动设置 / Use VO dithering settings"
+        ]
+      ]
+    },
+    {
+      "key": "smooth_motion_enabled",
+      "label": "启用平滑运动帧率转换",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "boolean",
+      "ictcp": false,
+      "v5_key": "motion.enable",
+      "original": "enable smooth motion frame rate conversion"
+    },
+    {
+      "key": "smooth_motion_mode",
+      "label": "启用条件",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "choice",
+      "ictcp": false,
+      "v5_key": "motion.mode",
+      "original": "smooth motion mode",
+      "choices": [
+        [
+          "avoidJudder",
+          "仅在会出现运动顿挫时 / Only if there would be motion judder"
+        ],
+        [
+          "almostAlways",
+          "刷新率为帧率整数倍时也启用 / Also at integer refresh multiples"
+        ],
+        [
+          "always",
+          "总是 / Always"
+        ]
+      ]
+    },
+    {
+      "key": "native_work_4k",
+      "label": "使用原生 4K 工作图",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "boolean",
+      "ictcp": false,
+      "original": "Native 4K processing",
+      "option": "native-work-4k"
+    },
+    {
+      "key": "follow_window",
+      "label": "工作图跟随窗口有效画面",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "kind": "boolean",
+      "ictcp": false,
+      "original": "Follow the video area",
+      "option": "follow-window"
+    },
+    {
+      "key": "native_out_w",
+      "label": "滤镜输出宽度",
+      "unit": "px",
+      "min": 16,
+      "max": 8192,
+      "kind": "integer",
+      "ictcp": false,
+      "original": "Filter output width",
+      "option": "out-w"
+    },
+    {
+      "key": "native_out_h",
+      "label": "滤镜输出高度",
+      "unit": "px",
+      "min": 16,
+      "max": 8192,
+      "kind": "integer",
+      "ictcp": false,
+      "original": "Filter output height",
+      "option": "out-h"
+    },
+    {
+      "key": "calibration_mode",
+      "v5_key": "calibration.mode",
+      "kind": "choice",
+      "unit": "",
+      "label": "校准模式",
+      "original": "calibration mode",
+      "default": "disabled",
+      "choices": [
+        [
+          "disabled",
+          "禁用此显示器的校准 / disable calibration controls"
+        ],
+        [
+          "calibrated",
+          "此显示器已经过校准 / this display is already calibrated"
+        ]
+      ],
+      "unavailable": [
+        "使用 yCMS 校准 / calibrate by using yCMS",
+        "使用外部 3DLUT 文件校准 / calibrate by using external 3DLUT files"
+      ]
+    },
+    {
+      "key": "calibration.prim",
+      "v5_key": "calibration.prim",
+      "kind": "choice",
+      "unit": "",
+      "label": "已校准显示色域",
+      "original": "display primaries / gamut",
+      "default": "BT.709",
+      "choices": [
+        [
+          "BT.709",
+          "BT.709"
+        ],
+        [
+          "P3-D65",
+          "P3-D65"
+        ],
+        [
+          "DCI-P3",
+          "DCI-P3"
+        ],
+        [
+          "BT.2020",
+          "BT.2020"
+        ]
+      ],
+      "unavailable": [
+        "SMPTE-C",
+        "EBU/PAL",
+        "sRGB"
+      ]
+    },
+    {
+      "key": "calibration_curve",
+      "v5_key": "calibration.curve",
+      "kind": "choice",
+      "unit": "",
+      "label": "已校准 Gamma 曲线",
+      "original": "display gamma curve",
+      "default": "power",
+      "choices": [
+        [
+          "power",
+          "纯幂函数 / pure power curve"
+        ]
+      ],
+      "unavailable": [
+        "BT.1886",
+        "BT.709",
+        "sRGB"
+      ]
+    },
+    {
+      "key": "gamma_enable",
+      "v5_key": "gamma.enable",
+      "kind": "boolean",
+      "unit": "",
+      "label": "启用 Gamma 处理",
+      "original": "enable gamma processing",
+      "default": false
+    },
+    {
+      "key": "gamma_transfer",
+      "v5_key": "gamma.transfer",
+      "kind": "choice",
+      "unit": "",
+      "label": "目标显示 Gamma / 传递函数",
+      "original": "desired display gamma / transfer function",
+      "default": "power",
+      "choices": [
+        [
+          "power",
+          "纯幂函数 / pure power curve"
+        ],
+        [
+          "bt709",
+          "BT.709/601 曲线 / BT.709/601 curve"
+        ]
+      ],
+      "unavailable": [
+        "BT.1886",
+        "sRGB"
+      ]
+    },
+    {
+      "key": "gamma_target_value",
+      "v5_key": "gamma.value",
+      "kind": "number",
+      "unit": "",
+      "label": "目标 Gamma",
+      "original": "desired gamma",
+      "default": 2.2,
+      "min": 1,
+      "max": 4,
+      "step": 0.01
+    },
+    {
+      "key": "hdr.mode",
+      "v5_key": "hdr.mode",
+      "kind": "choice",
+      "unit": "",
+      "label": "HDR 处理模式",
+      "original": "HDR processing mode",
+      "default": "tone map HDR using pixel shaders",
+      "choices": [
+        [
+          "tone map HDR using pixel shaders",
+          "使用像素着色器动态映射 / tone map HDR using pixel shaders"
+        ],
+        [
+          "let madVR decide",
+          "自动决定 / let madVR decide"
+        ],
+        [
+          "passthrough HDR to display",
+          "HDR 透传 / passthrough HDR to display"
+        ]
+      ],
+      "unavailable": [
+        "使用外部 3DLUT 的色调映射 HDR / tone map HDR using external 3DLUT"
+      ]
+    },
+    {
+      "key": "hdr.output",
+      "v5_key": "hdr.output",
+      "kind": "boolean",
+      "unit": "",
+      "label": "以 HDR 格式输出",
+      "original": "output video in HDR format",
+      "default": false
+    },
+    {
+      "key": "hdr.metadata",
+      "v5_key": "hdr.metadata",
+      "kind": "boolean",
+      "unit": "",
+      "label": "发送 HDR 元数据",
+      "original": "send HDR metadata to the display",
+      "default": true
+    }
+  ],
+  "builtin_profiles": [
+    {
+      "id": "default",
+      "name": "显示器 SDR",
+      "name_en": "Monitor SDR",
+      "peak": 80
+    },
+    {
+      "id": "tv-hdr",
+      "name": "电视 HDR",
+      "name_en": "TV HDR",
+      "peak": 600,
+      "overrides": {
+        "hdr.output": true,
+        "output_bit_depth": 10,
+        "controller_target_multiplier": 50,
+        "native_work_4k": true,
+        "native_out_w": 3840,
+        "native_out_h": 2160
+      }
+    },
+    {
+      "id": "projector-sdr",
+      "name": "投影 SDR",
+      "name_en": "Projector SDR",
+      "peak": 50,
+      "overrides": {
+        "controller_target_multiplier": 25
+      }
+    },
+    {
+      "id": "tv-hdr-p3-d65",
+      "name": "电视 HDR · P3-D65",
+      "name_en": "TV HDR · P3-D65",
+      "peak": 600,
+      "overrides": {
+        "hdr.output": true,
+        "output_bit_depth": 10,
+        "controller_target_multiplier": 50,
+        "native_work_4k": true,
+        "native_out_w": 3840,
+        "native_out_h": 2160,
+        "calibration_mode": "calibrated",
+        "calibration.prim": "P3-D65"
+      }
+    },
+    {
+      "id": "tv-hdr-bt2020",
+      "name": "电视 HDR · BT.2020",
+      "name_en": "TV HDR · BT.2020",
+      "peak": 600,
+      "overrides": {
+        "hdr.output": true,
+        "output_bit_depth": 10,
+        "controller_target_multiplier": 50,
+        "native_work_4k": true,
+        "native_out_w": 3840,
+        "native_out_h": 2160,
+        "calibration_mode": "calibrated",
+        "calibration.prim": "BT.2020"
+      }
+    }
+  ]
+}

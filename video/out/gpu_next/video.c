@@ -22,6 +22,9 @@
 
 #include <libplacebo/colorspace.h>
 #include <libplacebo/options.h>
+#include <libplacebo/dispatch.h>
+#include <libplacebo/shaders/custom.h>
+#include <libplacebo/shaders/dithering.h>
 #include <libplacebo/renderer.h>
 #include <libplacebo/shaders/lut.h>
 #include <libplacebo/shaders/icc.h>
@@ -33,6 +36,7 @@
 #include "config.h"
 #include "common/common.h"
 #include "common/stats.h"
+#include "input/input.h"
 #include "misc/io_utils.h"
 #include "options/m_config.h"
 #include "options/options.h"
@@ -43,6 +47,7 @@
 #include "sub/draw_bmp.h"
 #include "video/fmt-conversion.h"
 #include "video/mp_image.h"
+#include "video/hdr210_smooth_motion.h"
 #include "video/out/placebo/utils.h"
 #include "video/out/gpu/context.h"
 #include "video/out/gpu/hwdec.h"
@@ -50,6 +55,17 @@
 #include "video/out/gpu/video.h"
 #include "video/out/gpu/video_shaders.h"
 #include "sub/osd.h"
+
+#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
+#include <libplacebo/d3d11.h>
+#include "video/out/d3d11/ra_d3d11.h"
+#include "video/out/d3d11/context.h"
+#include "osdep/windows_utils.h"
+#endif
+
+#if HAVE_VULKAN
+#include "video/out/vulkan/context.h"
+#endif
 
 
 struct osd_entry {
@@ -105,6 +121,41 @@ struct hwdec_slot {
     pl_tex tex[4];            // plane textures of the current mapping
 };
 
+struct hdr210_compare {
+    struct hwdec_slot hwdec;
+    pl_renderer right_renderer, compositor;
+    pl_tex left, left_native, right, combined;
+    pl_dispatch smooth_dispatch;
+    pl_shader_obj output_dither;
+    pl_tex smooth_tex;
+    struct hwdec_slot smooth_slots[HDR210_SMOOTH_MAX_INPUTS];
+    struct mp_image *smooth_past, *smooth_current;
+    uint64_t smooth_id;
+    struct pl_frame composite;
+    double pts;
+    double split_offset;
+    uint64_t generation, sequence;
+    struct mp_rect src, dst;
+    struct mp_osd_res osd;
+    int labels;
+    int labels_x, composed_x;
+    bool active, presented, render_dirty;
+};
+
+enum peak_source {
+    PEAK_NONE,
+    PEAK_NATIVE,
+    PEAK_SPLIT,
+};
+
+// Only gpu-next with a real VO has the standalone HDR210 output contract.
+struct hdr210_frame_state {
+    struct mp_image *mapped;
+    struct pl_color_space native_hint;
+    bool compare, managed, wide_sdr, pass_request, pass_source;
+    bool mapped_hdr_request, hdr_request, mapped_ready, hdr_hint;
+};
+
 struct mppl_video {
     struct mp_log *log;
     struct mpv_global *global;
@@ -114,6 +165,9 @@ struct mppl_video {
     struct ra_hwdec_ctx hwdec_ctx;
     struct hwdec_slot hwdec;
     struct hwdec_slot el_hwdec;
+    struct vo *hdr210_vo;
+    struct hdr210_compare hdr210;
+    struct hdr210_frame_state hdr210_frame;
     struct timer_pool *sw_upload_timer;
     struct mp_pass_perf sw_upload_perf;
 
@@ -182,10 +236,30 @@ struct mppl_video {
 
     // Bits per channel of the framebuffer, 0 if unknown
     int fb_depth;
+    enum peak_source peak_source;
+    struct vo_peak_detect peak_detect;
+    bool peak_detect_valid;
+    struct vo_hdr210_output hdr210_output;
+#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
+    HMONITOR hdr210_range_monitor;
+    int hdr210_range_base, hdr210_range_depth;
+    bool hdr210_range_attempted, hdr210_range_set;
+    bool hdr210_metadata_managed, hdr210_metadata_valid;
+    int hdr210_metadata_csp, hdr210_metadata_bpc;
+    HRESULT hdr210_metadata_hr;
+    DXGI_HDR_METADATA_HDR10 hdr210_metadata;
+#endif
 };
 
 static void update_render_options(struct mppl_video *p);
 static void update_lut(struct mppl_video *p, struct user_lut *lut);
+
+enum hdr210_signal {
+    HDR210_SIGNAL_LEGACY,
+    HDR210_SIGNAL_SDR,
+    HDR210_SIGNAL_HDR10,
+    HDR210_SIGNAL_PASSTHROUGH,
+};
 
 struct gl_next_opts {
     struct pl_tone_map_constants tone_constants;
@@ -207,6 +281,10 @@ struct gl_next_opts {
     int target_hint;
     int target_hint_mode;
     bool target_hint_strict;
+    int hdr210_bits, hdr210_levels, hdr210_gamma_curve;
+    int hdr210_signal;
+    bool hdr210_send_metadata;
+    float hdr210_target_gamma, hdr210_calibration_gamma;
     char **raw_opts;
 };
 
@@ -282,6 +360,16 @@ const struct m_sub_options gl_next_conf = {
         {"target-colorspace-hint", OPT_CHOICE(target_hint, {"auto", -1}, {"no", 0}, {"yes", 1})},
         {"target-colorspace-hint-mode", OPT_CHOICE(target_hint_mode, {"target", 0}, {"source", 1}, {"source-dynamic", 2})},
         {"target-colorspace-hint-strict", OPT_BOOL(target_hint_strict)},
+        {"hdr210-output-bits", OPT_CHOICE(hdr210_bits, {"auto", 0}, {"8", 8}, {"10", 10})},
+        {"hdr210-output-levels", OPT_CHOICE(hdr210_levels, {"auto", PL_COLOR_LEVELS_UNKNOWN},
+            {"full", PL_COLOR_LEVELS_FULL}, {"limited", PL_COLOR_LEVELS_LIMITED})},
+        {"hdr210-gamma-curve", OPT_CHOICE(hdr210_gamma_curve, {"off", 0}, {"power", 1}, {"bt709", 2})},
+        {"hdr210-signal", OPT_CHOICE(hdr210_signal, {"legacy", HDR210_SIGNAL_LEGACY},
+                                     {"sdr", HDR210_SIGNAL_SDR}, {"hdr10", HDR210_SIGNAL_HDR10},
+                                     {"passthrough", HDR210_SIGNAL_PASSTHROUGH})},
+        {"hdr210-send-metadata", OPT_BOOL(hdr210_send_metadata)},
+        {"hdr210-target-gamma", OPT_FLOAT(hdr210_target_gamma), M_RANGE(1, 4)},
+        {"hdr210-calibration-gamma", OPT_FLOAT(hdr210_calibration_gamma), M_RANGE(1, 4)},
         // No `target-lut-type` because we don't support non-RGB targets
         {"libplacebo-opts", OPT_KEYVALUELIST(raw_opts)},
         {0},
@@ -297,6 +385,9 @@ const struct m_sub_options gl_next_conf = {
         .image_subs_hdr_peak = 1000,
         .target_hint = -1,
         .target_hint_strict = true,
+        .hdr210_target_gamma = 2.2f,
+        .hdr210_send_metadata = true,
+        .hdr210_calibration_gamma = 2.2f,
     },
     .size = sizeof(struct gl_next_opts),
     .change_flags = UPDATE_VIDEO,
@@ -632,6 +723,7 @@ struct frame_priv {
     struct overlay_state subs;
     uint64_t osd_sync;
     struct ra_hwdec *hwdec;
+    struct hwdec_slot *hwdec_slot;
     // Optional Dolby Vision FEL.
     struct ra_hwdec *el_hwdec;
     pl_tex el_tex[4];
@@ -869,16 +961,15 @@ static bool hwdec_acquire(pl_gpu gpu, struct pl_frame *frame)
     struct mp_image *mpi = frame->user_data;
     struct frame_priv *fp = mpi->priv;
     struct mppl_video *p = fp->p;
-    return slot_reconfig(p, &p->hwdec, fp->hwdec, &mpi->params) &&
-           slot_acquire(p, &p->hwdec, mpi, mpi, frame);
+    return slot_reconfig(p, fp->hwdec_slot, fp->hwdec, &mpi->params) &&
+           slot_acquire(p, fp->hwdec_slot, mpi, mpi, frame);
 }
 
 static void hwdec_release(pl_gpu gpu, struct pl_frame *frame)
 {
     struct mp_image *mpi = frame->user_data;
     struct frame_priv *fp = mpi->priv;
-    struct mppl_video *p = fp->p;
-    slot_release(&p->hwdec);
+    slot_release(fp->hwdec_slot);
 }
 
 static bool hwdec_acquire_el(pl_gpu gpu, struct pl_frame *frame)
@@ -1000,6 +1091,12 @@ static bool upload_planes_sw(struct mppl_video *p, pl_gpu gpu, struct mp_image *
     return true;
 }
 
+static bool hdr210_limited_finalstep(const struct mp_image *image)
+{
+    return image && image->hdr210_finalstep &&
+           image->params.repr.levels == PL_COLOR_LEVELS_LIMITED;
+}
+
 static struct pl_icc_profile get_image_profile(struct mppl_video *p, const struct mp_image *mpi)
 {
     if (!p->use_embedded_icc || !mpi->icc_profile)
@@ -1056,20 +1153,26 @@ static bool map_frame(pl_gpu gpu, pl_tex *tex, const struct pl_source_frame *src
     struct mppl_video *p = fp->p;
 
     fp->hwdec = ra_hwdec_get(&p->hwdec_ctx, mpi->imgfmt);
+    if (!fp->hwdec_slot)
+        fp->hwdec_slot = &p->hwdec;
     if (fp->hwdec) {
         // Note: We don't actually need the mapper to map the frame yet, we
         // only reconfig the mapper here (potentially creating it) to access
         // `dst_params`. In practice, though, this should not matter unless the
         // image format changes mid-stream.
-        if (!slot_reconfig(p, &p->hwdec, fp->hwdec, &mpi->params)) {
+        if (!slot_reconfig(p, fp->hwdec_slot, fp->hwdec, &mpi->params)) {
             talloc_free(mpi);
             return false;
         }
 
-        par = p->hwdec.mapper->dst_params;
+        par = fp->hwdec_slot->mapper->dst_params;
     }
 
     mp_image_params_guess_csp(&par);
+    // FinalStep already encoded display RGB code values. Keeping them full
+    // during sampling preserves the precomputed headroom.
+    if (hdr210_limited_finalstep(mpi))
+        par.repr.levels = PL_COLOR_LEVELS_FULL;
 
     *frame = (struct pl_frame) {
         .color = par.color,
@@ -1079,9 +1182,17 @@ static bool map_frame(pl_gpu gpu, pl_tex *tex, const struct pl_source_frame *src
         .user_data = mpi,
     };
 
-    float ref_luma;
-    if (!pl_color_transfer_is_hdr(frame->color.transfer) && (ref_luma = get_ref_luma(p)))
-        frame->color.hdr.max_luma = ref_luma;
+    const struct gl_video_opts *opts = p->opts_cache->opts;
+    if (!pl_color_transfer_is_hdr(frame->color.transfer)) {
+        float ref_luma = get_ref_luma(p);
+        if (mpi->hdr210_sdr_peak > 0 && !opts->target_peak) {
+            float white = ref_luma > 0 ? ref_luma : mpi->hdr210_sdr_peak;
+            frame->color.hdr.max_luma = white;
+            frame->color.hdr.min_luma = white / 1000.0f;
+        } else if (ref_luma > 0) {
+            frame->color.hdr.max_luma = ref_luma;
+        }
+    }
 
     if (frame->color.transfer == PL_COLOR_TRC_SRGB)
         frame->color.transfer = p->srgb_input_trc;
@@ -1180,7 +1291,8 @@ static void unmap_frame(pl_gpu gpu, struct pl_frame *frame,
         if (fp->el_tex[i])
             pl_tex_destroy(gpu, &fp->el_tex[i]);
     }
-    slot_release_owner(p, &p->hwdec, mpi);
+    if (fp->hwdec_slot)
+        slot_release_owner(p, fp->hwdec_slot, mpi);
     slot_release_owner(p, &p->el_hwdec, mpi);
     talloc_free(mpi);
 }
@@ -1231,6 +1343,12 @@ static void update_options(struct mppl_video *p)
     struct mp_csp_params cparams = MP_CSP_PARAMS_DEFAULTS;
     const struct gl_video_opts *opts = p->opts_cache->opts;
     mp_csp_equalizer_state_get(p->video_eq, &cparams);
+    p->hdr210.render_dirty |= changed ||
+        pars->color_adjustment.brightness != cparams.brightness ||
+        pars->color_adjustment.contrast != cparams.contrast ||
+        pars->color_adjustment.hue != cparams.hue ||
+        pars->color_adjustment.saturation != cparams.saturation ||
+        pars->color_adjustment.gamma != cparams.gamma * opts->gamma;
     pars->color_adjustment.brightness = cparams.brightness;
     pars->color_adjustment.contrast = cparams.contrast;
     pars->color_adjustment.hue = cparams.hue;
@@ -1379,6 +1497,8 @@ static void update_hook_opts_dynamic(struct mppl_video *p, const struct pl_hook 
                                      const struct mp_image *mpi);
 
 // Render parameters and timing of a frame
+#include "hdr210.inc"
+
 struct frame_params {
     struct pl_render_params params;
     bool can_interpolate;
@@ -1392,14 +1512,16 @@ static struct frame_params get_frame_params(struct mppl_video *p, struct vo_fram
     const struct gl_video_opts *opts = p->opts_cache->opts;
     bool will_redraw = frame->display_synced && frame->num_vsyncs > 1;
     bool cache_frame = will_redraw || frame->still || p->paused;
-    bool can_interpolate = opts->interpolation && frame->display_synced &&
+    bool hdr210_own_frame = p->hdr210_frame.mapped || p->hdr210_frame.compare ||
+                            p->hdr210_frame.pass_request;
+    bool can_interpolate = !hdr210_own_frame && opts->interpolation && frame->display_synced &&
                            !frame->still && frame->num_frames > 1 && !p->paused;
     double pts_offset = can_interpolate ? frame->ideal_frame_vsync : 0;
     params.info_callback = info_callback;
     params.info_priv = p;
     params.skip_caching_single_frame = !cache_frame;
     params.preserve_mixing_cache = p->next_opts->inter_preserve && !frame->still;
-    if (frame->still || p->paused)
+    if (hdr210_own_frame || frame->still || p->paused)
         params.frame_mixer = NULL;
 #if PL_API_VER >= 418
     if (!can_interpolate)
@@ -1441,6 +1563,58 @@ void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
     update_options(p);
     p->display_csp = display_csp;
     p->display_ref_luma = display_ref_luma;
+
+    if (p->hdr210_vo) {
+        bool compare = frame->current && frame->current->hdr210_generation;
+        struct mp_image *hdr210 = frame->current;
+        if (compare)
+            hdr210 = hdr210->hdr210_compare;
+        if (hdr210 && !hdr210->hdr210_presentation)
+            hdr210 = NULL;
+        if (!hdr210_backend_supported(p))
+            hdr210 = NULL;
+        int signal = p->next_opts->hdr210_signal;
+        bool managed = signal != HDR210_SIGNAL_LEGACY && frame->current &&
+                       (!hdr210 || hdr210->hdr210_presentation == MP_HDR210_PRESENT_DISPLAY);
+        bool wide_sdr = managed && hdr210 && signal == HDR210_SIGNAL_SDR &&
+                        pl_color_primaries_is_wide_gamut(hdr210->params.color.primaries);
+        bool pass_request = managed && signal == HDR210_SIGNAL_PASSTHROUGH;
+        bool pass_source = pass_request && !compare && !hdr210 &&
+                           hdr210_passthrough_source(frame->current);
+        bool mapped_hdr_request = managed && signal == HDR210_SIGNAL_HDR10;
+        bool hdr_request = pass_request || mapped_hdr_request;
+        bool mapped_linear = hdr210 && hdr210->params.color.transfer == PL_COLOR_TRC_LINEAR;
+        bool mapped_pq = hdr210 && hdr210->hdr210_pq_encoded &&
+                         hdr210->params.color.transfer == PL_COLOR_TRC_PQ;
+        bool mapped_ready = mapped_linear || mapped_pq;
+        bool hdr_hint = (pass_source || (mapped_hdr_request && mapped_ready)) &&
+                        hdr210_can_request_hdr10(p);
+        if (!managed)
+            hdr210_release_metadata(p);
+        if (!hdr210 && !compare && (p->hdr210.presented || p->hdr210.generation || p->hdr210.labels)) {
+            hdr210_compare_clear(p);
+            p->want_reset = true;
+        }
+        enum peak_source expected_peak = compare && hdr210 ? PEAK_SPLIT :
+            frame->current && !hdr210 && !pass_source ? PEAK_NATIVE : PEAK_NONE;
+        if (p->peak_source != expected_peak) {
+            // The native renderer is bypassed by the mapped single image and
+            // passthrough. Drop its history before another path can use it.
+            pl_renderer_flush_cache(p->rr);
+        }
+        p->hdr210_frame = (struct hdr210_frame_state) {
+            .mapped = hdr210,
+            .compare = compare,
+            .managed = managed,
+            .wide_sdr = wide_sdr,
+            .pass_request = pass_request,
+            .pass_source = pass_source,
+            .mapped_hdr_request = mapped_hdr_request,
+            .hdr_request = hdr_request,
+            .mapped_ready = mapped_ready,
+            .hdr_hint = hdr_hint,
+        };
+    }
 
     struct frame_params fpar = get_frame_params(p, frame);
     bool can_interpolate = fpar.can_interpolate;
@@ -1497,6 +1671,7 @@ void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
             continue; // ignore already seen frames
 
         struct mp_image *mpi = mp_image_new_ref(frame->frames[n]);
+        mp_image_unrefp(&mpi->hdr210_compare);
         struct frame_priv *fp = talloc_zero(mpi, struct frame_priv);
         mpi->priv = fp;
         fp->p = p;
@@ -1555,7 +1730,7 @@ static struct pl_color_space get_target_csp(struct mppl_video *p, bool *unknown,
     return target_csp;
 }
 
-enum mppl_video_hint mppl_video_get_target_hint(struct mppl_video *p, struct vo_frame *frame,
+static enum mppl_video_hint mppl_video_get_native_hint(struct mppl_video *p, struct vo_frame *frame,
                                                 struct pl_color_space *out_hint)
 {
     const struct gl_video_opts *opts = p->opts_cache->opts;
@@ -1675,6 +1850,50 @@ enum mppl_video_hint mppl_video_get_target_hint(struct mppl_video *p, struct vo_
     return target_hint ? MPPL_VIDEO_HINT_KEEP : MPPL_VIDEO_HINT_NONE;
 }
 
+enum mppl_video_hint mppl_video_get_target_hint(struct mppl_video *p, struct vo_frame *frame,
+                                                struct pl_color_space *out_hint)
+{
+    struct pl_color_space native_hint = {0};
+    enum mppl_video_hint native = mppl_video_get_native_hint(p, frame, &native_hint);
+    struct hdr210_frame_state *h = &p->hdr210_frame;
+    h->native_hint = native_hint;
+    if (h->managed) {
+        struct pl_color_space hint;
+        hint = h->hdr_hint ? pl_color_space_hdr10 : pl_color_space_srgb;
+        if (h->wide_sdr) {
+            hint.primaries = PL_COLOR_PRIM_BT_2020;
+            hint.transfer = PL_COLOR_TRC_GAMMA22;
+        }
+        // Pass static metadata through the Vulkan color-space hint. An
+        // unspecified HDR10 metadata set uses libplacebo's generic defaults.
+        if (hdr210_is_vulkan(p) && h->hdr_hint && h->pass_source &&
+            p->next_opts->hdr210_send_metadata &&
+            pl_hdr_metadata_contains(&frame->current->hdr10_static, PL_HDR_METADATA_HDR10))
+            hint.hdr = frame->current->hdr10_static;
+        else if (hdr210_is_vulkan(p) && h->hdr_hint && h->mapped && !h->compare)
+            hint.hdr = hdr210_mapped_hdr10(h->mapped->hdr210_sdr_peak).hdr;
+        else
+            hint.hdr = pl_hdr_metadata_empty;
+        *out_hint = hint;
+        return MPPL_VIDEO_HINT_SET;
+    }
+    if (h->mapped) {
+        bool target_unknown;
+        float target_ref_luma;
+        struct pl_color_space target_csp = get_target_csp(p, &target_unknown, &target_ref_luma);
+        if (h->mapped->hdr210_presentation == MP_HDR210_PRESENT_SDR_REFERENCE ||
+            target_unknown || !pl_color_transfer_is_hdr(target_csp.transfer)) {
+            *out_hint = pl_color_space_srgb;
+            out_hint->transfer = h->mapped->params.color.transfer;
+        } else {
+            *out_hint = target_csp;
+        }
+        return MPPL_VIDEO_HINT_SET;
+    }
+    *out_hint = native_hint;
+    return native;
+}
+
 bool mppl_video_get_hdr_metadata(struct mppl_video *p, struct pl_hdr_metadata *out)
 {
     return pl_renderer_get_hdr_metadata(p->rr, out);
@@ -1721,9 +1940,113 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
     // Calculate target
     struct pl_frame target;
     pl_frame_from_swapchain(&target, swframe);
+    const struct hdr210_frame_state presentation = p->hdr210_frame;
+    struct mp_image *hdr210 = presentation.mapped;
+    const bool compare = presentation.compare, managed = presentation.managed, wide_sdr = presentation.wide_sdr;
+    const bool pass_request = presentation.pass_request, pass_source = presentation.pass_source;
+    const bool mapped_hdr_request = presentation.mapped_hdr_request, hdr_request = presentation.hdr_request;
+    const bool mapped_ready = presentation.mapped_ready, hdr_hint = presentation.hdr_hint;
+    const struct pl_color_space native_hint = presentation.native_hint;
+    enum peak_source rendered_peak = PEAK_NONE;
+    struct pl_frame hdr210_target = target;
+    bool display_follow = hdr210 && hdr210->hdr210_presentation == MP_HDR210_PRESENT_DISPLAY;
+    struct vo_hdr210_output output = p->hdr210_vo ?
+        hdr210_surface(p, swframe, display_follow || pass_source) : (struct vo_hdr210_output) {0};
+    if (frame->current) {
+        struct mp_rect bounds = {0, 0, output.buffer_w, output.buffer_h};
+        struct mp_rect area = p->dst;
+        if (mp_rect_intersection(&area, &bounds)) {
+            output.video_w = mp_rect_w(area);
+            output.video_h = mp_rect_h(area);
+        }
+    }
+    output.hdr_requested = managed ? hdr_request :
+        display_follow && !target_unknown && pl_color_transfer_is_hdr(target_csp.transfer);
+    bool pq_surface = p->hdr210_vo && swframe->color_space.transfer == PL_COLOR_TRC_PQ &&
+                      swframe->color_space.primaries == PL_COLOR_PRIM_BT_2020 &&
+                      swframe->fbo->params.format->type == PL_FMT_UNORM &&
+                      output.swapchain_bpc >= 10;
+    if (managed) {
+        if (pass_request && !pass_source)
+            output.signal_fallback = "source-not-hdr10";
+        else if (mapped_hdr_request && !mapped_ready) {
+#ifdef __linux__
+            output.signal_fallback = "waiting-for-mapped-frame";
+#else
+            // The Windows portable Lua still consumes the original status token.
+            output.signal_fallback = "waiting-for-linear-frame";
+#endif
+        } else if (hdr_request && !hdr_hint)
+            output.signal_fallback = "display-hdr10-unavailable";
+        else if (hdr_hint && !pq_surface)
+            output.signal_fallback = "swapchain-hdr10-rejected";
+        else if (wide_sdr && (swframe->color_space.primaries != PL_COLOR_PRIM_BT_2020 ||
+                              pl_color_transfer_is_hdr(swframe->color_space.transfer)))
+            output.signal_fallback = "swapchain-wide-sdr-rejected";
+        else if (!hdr_hint && !wide_sdr &&
+                 (swframe->color_space.primaries != PL_COLOR_PRIM_BT_709 ||
+                  pl_color_transfer_is_hdr(swframe->color_space.transfer)))
+            output.signal_fallback = "swapchain-sdr-rejected";
+
+    }
+    if (hdr210) {
+        // Managed output uses the negotiated surface, including SDR fallback
+        // when the PQ hint was rejected.
+        if (!managed && hint)
+            hdr210_target.color = *hint;
+        if (managed && hdr_hint && pq_surface) {
+            // The split is not bounded by the right-hand HDR210 peak:
+            // the native image on the left may have brighter highlights.
+            hdr210_target.color = hdr210_mapped_hdr10(compare && hdr210_is_vulkan(p)
+                                                      ? 10000.0f : hdr210->hdr210_sdr_peak);
+            if (!compare && hdr210->params.color.primaries != PL_COLOR_PRIM_BT_709)
+                hdr210_target.color.hdr.prim =
+                    *pl_raw_primaries_get(hdr210->params.color.primaries);
+        }
+        if (!pl_color_transfer_is_hdr(hdr210_target.color.transfer)) {
+            enum pl_color_primaries primaries = hdr210_target.color.primaries;
+            hdr210_target.color = pl_color_space_srgb;
+            if (display_follow && primaries)
+                hdr210_target.color.primaries = primaries;
+            hdr210_target.color.transfer = mapped_ready ? PL_COLOR_TRC_GAMMA22 :
+                                                            hdr210->params.color.transfer;
+            if (!display_follow)
+                hdr210_target.repr.levels = hdr210->hdr210_presentation_limited &&
+                    !hdr210_limited_finalstep(hdr210) ? PL_COLOR_LEVELS_LIMITED : PL_COLOR_LEVELS_FULL;
+        }
+    }
+    if (managed && compare) {
+        // Emulate the native D3D11 signal selection for the left render.
+        // Its rendering options and source metadata are independent of
+        // HDR210. The compositor converts this result to the shared signal.
+        target.color = pl_color_space_srgb;
+        target.repr.levels = PL_COLOR_LEVELS_FULL;
+        if ((pl_color_transfer_is_hdr(native_hint.transfer) && hdr210_can_request_hdr10(p)) ||
+            (hdr210_is_vulkan(p) && pq_surface)) {
+            target.color = pl_color_space_hdr10;
+            if (pl_color_transfer_is_hdr(native_hint.transfer))
+                target.color.hdr = native_hint.hdr;
+        } else if (pl_color_primaries_is_wide_gamut(native_hint.primaries)) {
+            target.color.primaries = PL_COLOR_PRIM_BT_2020;
+            target.color.transfer = PL_COLOR_TRC_GAMMA22;
+        }
+    }
     bool strict_sw_params = hint && p->next_opts->target_hint_strict;
-    apply_target_options(p, &target, hint ? hint->hdr.min_luma : target_csp.hdr.min_luma,
-                         strict_sw_params, target_ref_luma, &target_csp);
+    float min_luma = hint ? hint->hdr.min_luma : target_csp.hdr.min_luma;
+    apply_target_options(p, &target, managed && compare ? native_hint.hdr.min_luma : min_luma,
+                         strict_sw_params,
+                         target_ref_luma, &target_csp);
+    bool finalstep_limited = hdr210_limited_finalstep(frame->current);
+    if (finalstep_limited)
+        target.repr.levels = PL_COLOR_LEVELS_FULL;
+    if ((display_follow || pass_source) && output.effective_levels) {
+        hdr210_target.repr.levels = output.effective_levels;
+        if (!(managed && compare))
+            target.repr.levels = output.effective_levels;
+    } else if (output.effective_levels == PL_COLOR_LEVELS_LIMITED) {
+        // The previous STUDIO declaration could not be reverted by DXGI.
+        target.repr.levels = PL_COLOR_LEVELS_LIMITED;
+    }
     bool clip_gamut = pl_primaries_valid(&target.color.hdr.prim);
     clip_gamut = clip_gamut && target.color.transfer != PL_COLOR_TRC_SCRGB;
     if (clip_gamut) {
@@ -1772,6 +2095,96 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
         if (opts->treat_srgb_as_power22 & 4 && target_pq)
             target.color.transfer = PL_COLOR_TRC_SRGB;
 #endif
+    }
+    if (compare) {
+        output.native_primaries = m_opt_choice_str(pl_csp_prim_names, target.color.primaries);
+        output.native_transfer = m_opt_choice_str(pl_csp_trc_names, target.color.transfer);
+        output.native_peak = target.color.hdr.max_luma;
+    }
+    const struct pl_hdr_metadata *signal_metadata = NULL;
+    const char *metadata_state = "cleared";
+    p->hdr210.presented = false;
+    if (pass_source && hdr_hint && pq_surface) {
+        struct pl_frame passthrough = target;
+        passthrough.color = pl_color_space_hdr10;
+        passthrough.color.hdr = (struct pl_hdr_metadata){.max_luma = 10000};
+        passthrough.lut = NULL;
+        passthrough.icc = NULL;
+        if (hdr210_render_passthrough(p, frame->current, &passthrough, &output)) {
+            output.processing_path = "passthrough";
+            output.view_mode = "passthrough";
+            if (p->next_opts->hdr210_send_metadata) {
+                signal_metadata = &frame->current->hdr10_static;
+                metadata_state = "source";
+            } else {
+                metadata_state = "disabled";
+            }
+            p->last_pts = frame_queue_pts(p, frame);
+            pl_queue_update(p->queue, NULL, pl_queue_params(.pts = p->last_pts));
+            // Nominal limits used for the identity draw are internal only.
+            *target_params = (struct mp_image_params) {
+                .imgfmt_name = swframe->fbo->params.format->name,
+                .w = mp_rect_w(p->dst), .h = mp_rect_h(p->dst),
+                .color = pl_color_space_hdr10, .repr = passthrough.repr,
+            };
+            valid = true;
+            goto done;
+        }
+        output.signal_fallback = "passthrough-render-failed";
+    }
+    if (hdr210 || compare) {
+        struct pl_frame comparison_target = hdr210 ? hdr210_target : target;
+        if (hdr210_compose(p, frame->current, swframe->fbo, &comparison_target, params,
+                           &target, compare, pq_surface, frame, &output)) {
+            output.mapped = true;
+            output.view_mode = compare ? "split" : "hdr210";
+            output.work_w = hdr210->hdr210_work_w;
+            output.work_h = hdr210->hdr210_work_h;
+            output.filter_w = hdr210->w;
+            output.filter_h = hdr210->h;
+            int format = hdr210->params.hw_subfmt;
+            struct mp_imgfmt_desc desc = mp_imgfmt_get_desc(format);
+            if (desc.flags & MP_IMGFLAG_HAS_COMPS)
+                output.filter_bpc = desc.comps[0].size - abs(desc.comps[0].pad);
+            output.filter_imgfmt = format;
+            output.filter_transfer = m_opt_choice_str(pl_csp_trc_names,
+                                                       hdr210->params.color.transfer);
+            output.mapping_primaries = m_opt_choice_str(pl_csp_prim_names,
+                                                       hdr210->hdr210_mapping_primaries);
+            rendered_peak = compare ? PEAK_SPLIT : PEAK_NONE;
+            if (managed && mapped_ready && pq_surface && output.direct_pq) {
+                output.processing_path = "mapped-hdr10";
+                if (hdr210_is_vulkan(p) && compare) {
+                    metadata_state = "split-unspecified";
+                } else {
+                    signal_metadata = &hdr210_target.color.hdr;
+                    metadata_state = "mapped";
+                }
+            } else if (managed) {
+                output.processing_path = "mapped-sdr";
+            } else if (hdr210 && hdr210->hdr210_presentation == MP_HDR210_PRESENT_SDR_REFERENCE) {
+                output.processing_path = "sdr-reference";
+            }
+            p->hdr210.active = compare;
+            p->hdr210.presented = true;
+            p->last_pts = frame_queue_pts(p, frame);
+            pl_queue_update(p->queue, NULL, pl_queue_params(.pts = p->last_pts));
+            *target_params = (struct mp_image_params){
+                .imgfmt_name = swframe->fbo->params.format->name,
+                .w = mp_rect_w(p->dst), .h = mp_rect_h(p->dst),
+                .color = comparison_target.color, .repr = comparison_target.repr,
+            };
+            valid = true;
+            goto done;
+        }
+        if (p->hdr210.labels != 2)
+            MP_WARN(p, "HDR210 presentation unavailable; using the normal video renderer.\n");
+        if (managed)
+            output.signal_fallback = "mapped-render-failed";
+        if (managed && compare && hdr210)
+            target = hdr210_target;
+        p->hdr210.active = false;
+        hdr210_labels(p, compare ? 2 : 0);
     }
     stats_time_start(p->stats, "osd-update");
     update_overlays(p, p->osd_res,
@@ -1901,11 +2314,24 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
         .rotate = target.rotation,
     };
 
+    if (finalstep_limited)
+        target_params->repr.levels = PL_COLOR_LEVELS_LIMITED;
+    if (frame->current && !hdr210)
+        rendered_peak = PEAK_NATIVE;
     p->is_interpolated = pts_offset != 0 && mix.num_frames > 1;
     valid = true;
     // fall through
 
 done:
+    p->peak_source = rendered_peak;
+    p->peak_detect.split = rendered_peak == PEAK_SPLIT;
+    p->peak_detect_valid = valid && rendered_peak != PEAK_NONE && !p->want_seek_reset &&
+        params.peak_detect_params && pl_renderer_get_hdr_metadata(p->rr, &p->peak_detect.hdr);
+    if (valid && p->hdr210_vo) {
+        if (managed)
+            hdr210_submit_metadata(p, &output, signal_metadata, metadata_state);
+        p->hdr210_output = output;
+    }
     if (!valid) // clear with purple to indicate error
         pl_tex_clear(gpu, swframe->fbo, (float[4]){ 0.5, 0.0, 1.0, 1.0 });
 
@@ -1928,6 +2354,10 @@ bool mppl_video_check_format(struct mppl_video *p, int format)
 void mppl_video_resize(struct mppl_video *p, struct mp_rect src, struct mp_rect dst,
                        struct mp_osd_res osd)
 {
+#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
+    p->hdr210_range_attempted = false;
+    p->hdr210_metadata_valid = false;
+#endif
     if (mp_rect_equals(&p->src, &src) &&
         mp_rect_equals(&p->dst, &dst) &&
         osd_res_equals(p->osd_res, osd))
@@ -1941,6 +2371,7 @@ void mppl_video_resize(struct mppl_video *p, struct mp_rect src, struct mp_rect 
 
 void mppl_video_config(struct mppl_video *p, struct mp_image_params *params)
 {
+    p->peak_detect_valid = false;
     p->image_params = *params;
 }
 
@@ -1986,33 +2417,42 @@ void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
         peak_params.allow_delayed = false;
     }
 
-    // Retrieve the current frame from the frame queue
-    struct pl_frame_mix mix;
-    enum pl_queue_status status;
-    struct pl_queue_params qparams = *pl_queue_params(
-        .pts = p->last_pts,
-        .drift_compensation = 0,
-    );
-    status = pl_queue_update(p->queue, &mix, &qparams);
-    mp_assert(status != PL_QUEUE_EOF);
-    if (status == PL_QUEUE_ERR) {
-        MP_ERR(p, "Unknown error occurred while trying to take screenshot!\n");
-        return;
-    }
-    if (!mix.num_frames) {
-        MP_ERR(p, "No frames available to take screenshot of, is a file loaded?\n");
-        return;
-    }
+    bool comparison = args->scaled && p->hdr210.presented;
+    struct pl_frame image;
+    struct mp_image composed_source = {.pts = p->hdr210.pts, .params = p->image_params};
+    struct mp_image *mpi;
+    if (comparison) {
+        image = p->hdr210.composite;
+        mpi = &composed_source;
+    } else {
+        // Retrieve the current frame from the frame queue
+        struct pl_frame_mix mix;
+        enum pl_queue_status status;
+        struct pl_queue_params qparams = *pl_queue_params(
+            .pts = p->last_pts,
+            .drift_compensation = 0,
+        );
+        status = pl_queue_update(p->queue, &mix, &qparams);
+        mp_assert(status != PL_QUEUE_EOF);
+        if (status == PL_QUEUE_ERR) {
+            MP_ERR(p, "Unknown error occurred while trying to take screenshot!\n");
+            return;
+        }
+        if (!mix.num_frames) {
+            MP_ERR(p, "No frames available to take screenshot of, is a file loaded?\n");
+            return;
+        }
 
-    // Passing an interpolation radius of 0 guarantees that the first frame in
-    // the resulting mix is the correct frame for this PTS
-    struct pl_frame image = *(struct pl_frame *) mix.frames[0];
-    struct mp_image *mpi = image.user_data;
+        // Passing an interpolation radius of 0 guarantees that the first frame in
+        // the resulting mix is the correct frame for this PTS
+        image = *mix.frames[0];
+        mpi = image.user_data;
 
-    // Clear reference luminance before taking a screenshot, we want screenshot
-    // to be independent of the system reference luminance.
-    if (!pl_color_transfer_is_hdr(image.color.transfer))
-        image.color.hdr.max_luma = 0;
+        // Clear reference luminance before taking a screenshot, we want screenshot
+        // to be independent of the system reference luminance.
+        if (!pl_color_transfer_is_hdr(image.color.transfer))
+            image.color.hdr.max_luma = 0;
+    }
 
     // The display profile does not apply to video screenshots either.
     if (!args->scaled && image.color.transfer == PL_COLOR_TRC_SRGB)
@@ -2090,9 +2530,14 @@ void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
     };
 
     const struct gl_video_opts *opts = p->opts_cache->opts;
-    if (args->scaled) {
+    if (comparison) {
+        target.color = image.color;
+        target.repr.levels = image.repr.levels;
+    } else if (args->scaled) {
         // Apply target LUT, ICC profile and CSP override only in window mode
         apply_target_options(p, &target, 0, false, 0, NULL);
+        if (hdr210_limited_finalstep(mpi))
+            target.repr.levels = PL_COLOR_LEVELS_FULL;
     } else if (args->native_csp) {
         target.color = image.color;
     } else {
@@ -2110,9 +2555,11 @@ void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
         target.color.transfer = PL_COLOR_TRC_GAMMA22;
     }
 
-    apply_crop(&image, src, mpi->params.w, mpi->params.h);
-    apply_crop(&target, dst, fbo->params.w, fbo->params.h);
-    update_tm_viz(&pars->color_map_params, &target);
+    if (!comparison) {
+        apply_crop(&image, src, mpi->params.w, mpi->params.h);
+        apply_crop(&target, dst, fbo->params.w, fbo->params.h);
+        update_tm_viz(&pars->color_map_params, &target);
+    }
 
     int osd_flags = 0;
     if (!args->subs)
@@ -2121,7 +2568,7 @@ void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
         osd_flags |= OSD_DRAW_SUB_ONLY;
 
     struct frame_priv *fp = mpi->priv;
-    if (opts->blend_subs) {
+    if (opts->blend_subs && !comparison) {
         float w = pl_rect_w(opts->blend_subs == BLEND_SUBS_VIDEO ? image.crop : target.crop);
         float h = pl_rect_h(opts->blend_subs == BLEND_SUBS_VIDEO ? image.crop : target.crop);
         float rx = w / pl_rect_w(image.crop);
@@ -2149,7 +2596,14 @@ void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
         image.num_overlays = 0;
     }
 
-    if (!pl_render_image(p->rr, &image, &target, &params)) {
+    pl_renderer renderer = p->rr;
+    if (comparison) {
+        // Reuse the composed image and draw the requested overlays once.
+        target.crop = (struct pl_rect2df){0, 0, fbo->params.w, fbo->params.h};
+        params = pl_render_fast_params;
+        renderer = p->hdr210.compositor;
+    }
+    if (!pl_render_image(renderer, &image, &target, &params)) {
         MP_ERR(p, "Failed rendering frame!\n");
         goto done;
     }
@@ -2281,6 +2735,9 @@ void mppl_video_reset(struct mppl_video *p)
 {
     // Defer until the first new frame (unique ID) actually arrives
     p->want_seek_reset = true;
+    p->peak_detect_valid = false;
+    if (p->hdr210_vo)
+        hdr210_smooth_clear(&p->hdr210);
 }
 
 // Drop the queued frames and what was mapped for them.
@@ -2495,6 +2952,10 @@ done:
 
 void mppl_video_uninit(struct mppl_video *p)
 {
+    if (p->hdr210_vo) {
+        hdr210_release_metadata(p);
+        hdr210_compare_clear(p);
+    }
     // Drain any in-flight uploads.
     pl_gpu_finish(p->gpu);
 
@@ -3020,4 +3481,63 @@ static void update_render_options(struct mppl_video *p)
 
     MP_DBG(p, "Render options updated, flushing renderer cache.\n");
     p->flush_cache = p->paused || !p->next_opts->inter_preserve;
+}
+
+void mppl_video_hdr210_set_owner(struct mppl_video *p, struct vo *vo)
+{
+    p->hdr210_vo = vo;
+}
+
+void mppl_video_hdr210_frame_submitted(struct mppl_video *p)
+{
+    if (p->hdr210.active) {
+        MP_VERBOSE(p, "hdr210-demo submit generation=%" PRIu64 " pair=%" PRIu64 "\n",
+                   p->hdr210.generation, p->hdr210.sequence);
+    }
+}
+
+int mppl_video_hdr210_control(struct mppl_video *p, uint32_t request, void *data)
+{
+    if (!p->hdr210_vo)
+        return VO_NOTIMPL;
+
+    switch (request) {
+    case VOCTRL_GET_HDR210_OUTPUT:
+        return hdr210_get_output(p, data) ? VO_TRUE : VO_NOTIMPL;
+
+    case VOCTRL_GET_WINDOWS_DISPLAY:
+#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
+        if (ra_is_d3d11(p->ra_ctx->ra) && ra_d3d11_ctx_get_windows_display(p->ra_ctx, data))
+            return VO_TRUE;
+#endif
+        return VO_NOTIMPL;
+
+    case VOCTRL_GET_PEAK_DETECT:
+        if (!p->peak_detect_valid)
+            return VO_FALSE;
+        *(struct vo_peak_detect *)data = p->peak_detect;
+        return VO_TRUE;
+    case VOCTRL_GET_HDR210_DIVIDER_X:
+    case VOCTRL_SET_HDR210_DIVIDER_X:
+        if (!p->hdr210.active)
+            return VO_FALSE;
+        if (request == VOCTRL_GET_HDR210_DIVIDER_X) {
+            *(int *)data = hdr210_divider_x(p);
+        } else {
+            int width = mp_rect_w(p->dst);
+            if (width < 4)
+                return VO_FALSE;
+            double fraction = ((double)*(int *)data - p->dst.x0) / width;
+            double offset = MPCLAMP(fraction, HDR210_SPLIT_MIN / 100.0,
+                                   HDR210_SPLIT_MAX / 100.0) - 0.5;
+            if (offset != p->hdr210.split_offset) {
+                p->hdr210.split_offset = offset;
+                p->hdr210_vo->want_redraw = true;
+            }
+        }
+        return VO_TRUE;
+
+    default:
+        return VO_NOTIMPL;
+    }
 }

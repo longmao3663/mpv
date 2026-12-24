@@ -245,6 +245,7 @@ static void mp_image_destructor(void *ptr)
         av_buffer_unref(&mpi->ff_side_data[n].buf);
     talloc_free(mpi->ff_side_data);
     mp_image_unrefp(&mpi->enhancement_layer);
+    mp_image_unrefp(&mpi->hdr210_compare);
 }
 
 int mp_chroma_div_up(int size, int shift)
@@ -384,6 +385,7 @@ struct mp_image *mp_image_new_ref(struct mp_image *img)
 
     new->enhancement_layer = img->enhancement_layer
         ? mp_image_new_ref(img->enhancement_layer) : NULL;
+    new->hdr210_compare = mp_image_new_ref(img->hdr210_compare);
 
     return new;
 }
@@ -419,6 +421,17 @@ struct mp_image *mp_image_new_dummy_ref(struct mp_image *img)
     new->num_ff_side_data = 0;
     new->ff_side_data = NULL;
     new->enhancement_layer = NULL;
+    new->hdr210_compare = NULL;
+    new->hdr210_generation = 0;
+    new->hdr210_sequence = 0;
+    new->hdr210_finalstep = false;
+    new->hdr210_pq_encoded = false;
+    new->hdr210_mapping_primaries = PL_COLOR_PRIM_UNKNOWN;
+    new->hdr210_sdr_peak = 0;
+    new->hdr210_work_w = new->hdr210_work_h = 0;
+    new->hdr210_presentation = MP_HDR210_PRESENT_LEGACY;
+    new->hdr210_presentation_limited = false;
+    new->hdr210_smooth_motion = 0;
     return new;
 }
 
@@ -554,6 +567,7 @@ void mp_image_copy_attributes(struct mp_image *dst, struct mp_image *src)
     dst->pts = src->pts;
     dst->dts = src->dts;
     dst->pkt_duration = src->pkt_duration;
+    dst->pkt_timebase = src->pkt_timebase;
     dst->params.vflip = src->params.vflip;
     dst->params.rotate = src->params.rotate;
     dst->params.stereo3d = src->params.stereo3d;
@@ -587,6 +601,8 @@ void mp_image_copy_attributes(struct mp_image *dst, struct mp_image *src)
     }
     assign_bufref(&dst->icc_profile, src->icc_profile);
     assign_bufref(&dst->dovi, src->dovi);
+    dst->dolby_vision_profile = src->dolby_vision_profile;
+    dst->hdr10_static = src->hdr10_static;
     assign_bufref(&dst->film_grain, src->film_grain);
     assign_bufref(&dst->a53_cc, src->a53_cc);
 
@@ -785,6 +801,11 @@ bool mp_image_crop_valid(const struct mp_image_params *p)
 void mp_image_params_get_dsize(const struct mp_image_params *p,
                                int *d_w, int *d_h)
 {
+    if (p->hdr210_display_w > 0 && p->hdr210_display_h > 0) {
+        *d_w = p->hdr210_display_w;
+        *d_h = p->hdr210_display_h;
+        return;
+    }
     if (mp_image_crop_valid(p))
     {
         *d_w = mp_rect_w(p->crop);
@@ -805,6 +826,10 @@ void mp_image_params_set_dsize(struct mp_image_params *p, int d_w, int d_h)
     AVRational ds = av_div_q((AVRational){d_w, d_h}, (AVRational){p->w, p->h});
     p->p_w = ds.num;
     p->p_h = ds.den;
+    if (p->hdr210_display_w > 0 && p->hdr210_display_h > 0) {
+        p->hdr210_display_w = d_w;
+        p->hdr210_display_h = d_h;
+    }
 }
 
 char *mp_image_params_to_str_buf(char *b, size_t bs,
@@ -885,6 +910,8 @@ bool mp_image_params_equal(const struct mp_image_params *p1,
            p1->hw_subfmt == p2->hw_subfmt &&
            p1->w == p2->w && p1->h == p2->h &&
            p1->p_w == p2->p_w && p1->p_h == p2->p_h &&
+           p1->hdr210_display_w == p2->hdr210_display_w &&
+           p1->hdr210_display_h == p2->hdr210_display_h &&
            p1->force_window == p2->force_window &&
            pl_color_space_equal(&p1->color, &p2->color) &&
            pl_color_repr_equal(&p1->repr, &p2->repr) &&
@@ -908,20 +935,10 @@ bool mp_image_params_static_equal(const struct mp_image_params *p1,
 }
 
 void mp_image_params_update_dynamic(struct mp_image_params *dst,
-                                    const struct mp_image_params *src,
-                                    bool has_peak_detect_values)
+                                    const struct mp_image_params *src)
 {
     dst->repr.dovi = src->repr.dovi;
-    // Don't overwrite peak-detected HDR metadata if available.
-    struct pl_hdr_metadata *hdr = &dst->color.hdr;
-    const struct pl_hdr_metadata prev = *hdr;
-    *hdr = src->color.hdr;
-    if (has_peak_detect_values) {
-        hdr->max_pq_y  = prev.max_pq_y;
-        hdr->avg_pq_y  = prev.avg_pq_y;
-        hdr->scene_avg = prev.scene_avg;
-        memcpy(hdr->scene_max, prev.scene_max, sizeof(hdr->scene_max));
-    }
+    dst->color.hdr = src->color.hdr;
 }
 
 // Restore color system, transfer, and primaries to their original values
@@ -1192,9 +1209,12 @@ struct mp_image *mp_image_from_av_frame(struct AVFrame *src)
     AVFrameSideData *mdm = av_frame_get_side_data(src, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
     AVFrameSideData *clm = av_frame_get_side_data(src, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
     AVFrameSideData *dhp = av_frame_get_side_data(src, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
-    pl_map_hdr_metadata(&dst->params.color.hdr, &(struct pl_av_hdr_metadata) {
+    pl_map_hdr_metadata(&dst->hdr10_static, &(struct pl_av_hdr_metadata) {
         .mdm = (void *)(mdm ? mdm->data : NULL),
         .clm = (void *)(clm ? clm->data : NULL),
+    });
+    dst->params.color.hdr = dst->hdr10_static;
+    pl_map_hdr_metadata(&dst->params.color.hdr, &(struct pl_av_hdr_metadata) {
         .dhp = (void *)(dhp ? dhp->data : NULL),
     });
 

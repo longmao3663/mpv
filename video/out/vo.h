@@ -111,6 +111,11 @@ enum mp_voctrl {
     // A normal screenshot - VOs can react to this if vo_get_current_frame() is
     // not sufficient.
     VOCTRL_SCREENSHOT,                  // struct voctrl_screenshot*
+    VOCTRL_GET_HDR210_DIVIDER_X,        // int*
+    VOCTRL_SET_HDR210_DIVIDER_X,        // int*
+    VOCTRL_GET_HDR210_OUTPUT,           // struct vo_hdr210_output*
+    VOCTRL_GET_PEAK_DETECT,             // struct vo_peak_detect*
+    VOCTRL_GET_WINDOWS_DISPLAY,         // struct vo_windows_display*
 
     VOCTRL_UPDATE_RENDER_OPTS,
 
@@ -260,6 +265,7 @@ struct vo_frame {
     bool still;
     // Frames are output as fast as possible, with implied vsync blocking.
     bool display_synced;
+    bool hdr210_smooth_motion;
     // Dropping the frame is allowed if the VO is behind.
     bool can_drop;
     // The current frame to be drawn.
@@ -513,8 +519,6 @@ struct vo {
     mp_mutex params_mutex;
     // Configured parameters (changed in vo_reconfig)
     struct mp_image_params *params;
-    // Whether the VO sets the max_pq_y/avg_pq_y fields on draw_frame.
-    bool has_peak_detect_values;
     // Target display parameters (VO is responsible for re-/setting)
     struct mp_image_params *target_params;
 
@@ -598,5 +602,37 @@ struct vo_frame *vo_frame_ref(struct vo_frame *frame);
 
 struct mp_image_params vo_get_current_params(struct vo *vo);
 struct mp_image_params vo_get_target_params(struct vo *vo);
+
+struct vo_peak_detect {
+    struct pl_hdr_metadata hdr;
+    bool split;
+};
+
+struct vo_windows_display {
+    int width, height, bpc, dxgi_csp;
+    double refresh_hz;
+    enum pl_color_primaries primaries;
+    enum pl_color_transfer transfer;
+};
+
+struct vo_hdr210_output {
+    int format, swapchain_csp;
+    int buffer_w, buffer_h, video_w, video_h;
+    int work_w, work_h, filter_w, filter_h, filter_bpc, filter_imgfmt;
+    const char *swapchain_format, *swapchain_primaries, *swapchain_transfer;
+    const char *filter_transfer, *view_mode;
+    int monitor_bpc, monitor_csp;
+    int swapchain_bpc, requested_bits, effective_bits;
+    int requested_levels, effective_levels;
+    bool mapped, gamma_applied, hdr_requested;
+    bool smooth_motion_applied, gamma_failed, direct_pq;
+    const char *gamma_curve;
+    float gamma_target;
+    bool hdr10_capable;
+    const char *processing_path, *signal_fallback, *metadata_state;
+    const char *mapping_primaries, *native_primaries, *native_transfer;
+    float native_peak;
+    int metadata_peak, metadata_cll, metadata_fall;
+};
 
 #endif /* MPLAYER_VIDEO_OUT_H */

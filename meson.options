@@ -128,3 +128,6 @@ option('win32-subsystem', type : 'string', value: 'windows', description : 'Wind
 option('html-build', type: 'feature', value: 'disabled', description: 'HTML manual generation')
 option('manpage-build', type: 'feature', value: 'auto', description: 'manpage generation')
 option('pdf-build', type: 'feature', value: 'disabled', description: 'PDF manual generation')
+
+option('hdr210', type: 'feature', value: 'auto', description: 'libmadvr HDR210 video filter')
+option('hdr210-sdk', type: 'string', value: '', description: 'Path to the libmadvr SDK prefix')

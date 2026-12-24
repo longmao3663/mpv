@@ -49,6 +49,9 @@
 #include "command.h"
 #include "client.h"
 #include "mpv/client.h"
+#if HAVE_HDR210_REMOTE
+#include "player/hdr210_remote/server.h"
+#endif
 
 // List of builtin modules and their contents as strings.
 // All these are generated from player/lua/*.lua
@@ -112,6 +115,9 @@ struct script_ctx {
     void *lua_alloc_ud;
     struct stats_ctx *stats;
     int ref_array, ref_map, ref_unknown;
+#if HAVE_HDR210_REMOTE
+    struct hdr210_remote *hdr210_remote;
+#endif
 };
 
 #if LUA_VERSION_NUM <= 501
@@ -466,6 +472,9 @@ static int load_lua(struct mp_script_args *args)
     r = 0;
 
 error_out:
+#if HAVE_HDR210_REMOTE
+    hdr210_remote_close(ctx->hdr210_remote);
+#endif
     if (ctx->lua_allocf)
         lua_setallocf(L, ctx->lua_allocf, ctx->lua_alloc_ud);
     if (ctx->state)
@@ -1238,6 +1247,60 @@ static int script_terminal_display_width(lua_State *L)
     return 1;
 }
 
+#if HAVE_HDR210_REMOTE
+static int script_hdr210_remote_start(lua_State *L)
+{
+    struct script_ctx *ctx = get_ctx(L);
+    const char *bind = luaL_checkstring(L, 1);
+    int port = luaL_checkinteger(L, 2);
+    const char *error = "already_running";
+    if (!ctx->hdr210_remote) {
+        ctx->hdr210_remote = hdr210_remote_open(bind, port, &error);
+        if (ctx->hdr210_remote) {
+            lua_pushstring(L, hdr210_remote_url(ctx->hdr210_remote));
+            return 1;
+        }
+    }
+    lua_pushnil(L);
+    lua_pushstring(L, error);
+    return 2;
+}
+
+static int script_hdr210_remote_stop(lua_State *L)
+{
+    struct script_ctx *ctx = get_ctx(L);
+    hdr210_remote_close(ctx->hdr210_remote);
+    ctx->hdr210_remote = NULL;
+    return 0;
+}
+
+static int script_hdr210_remote_poll(lua_State *L)
+{
+    struct hdr210_request request = {0};
+    hdr210_remote_poll(get_ctx(L)->hdr210_remote, &request);
+    if (!request.id)
+        return 0;
+    lua_pushinteger(L, request.id);
+    lua_pushstring(L, request.action);
+    lua_pushstring(L, request.body);
+    if (request.profile_id[0]) {
+        lua_pushstring(L, request.profile_id);
+        return 4;
+    }
+    return 3;
+}
+
+static int script_hdr210_remote_reply(lua_State *L)
+{
+    unsigned id = luaL_checkinteger(L, 1);
+    int status = luaL_checkinteger(L, 2);
+    size_t size;
+    const char *json = luaL_checklstring(L, 3, &size);
+    hdr210_remote_reply(get_ctx(L)->hdr210_remote, id, status, json, size);
+    return 0;
+}
+#endif
+
 #define FN_ENTRY(name) {#name, script_ ## name}
 struct fn_entry {
     const char *name;
@@ -1274,6 +1337,12 @@ static const struct fn_entry main_fns[] = {
     FN_ENTRY(get_wakeup_pipe),
     FN_ENTRY(raw_hook_add),
     FN_ENTRY(raw_hook_continue),
+#if HAVE_HDR210_REMOTE
+    FN_ENTRY(hdr210_remote_start),
+    FN_ENTRY(hdr210_remote_stop),
+    FN_ENTRY(hdr210_remote_poll),
+    FN_ENTRY(hdr210_remote_reply),
+#endif
     {0}
 };
 
