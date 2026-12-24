@@ -864,6 +864,9 @@ static void init_avctx(struct mp_filter *vd)
 
     mp_set_avopts(vd->log, avctx, lavc_param->avopts);
 
+    if (ctx->codec->dovi_split_au)
+        avctx->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
+
     // Do this after the above avopt handling in case it changes values
     ctx->skip_frame = avctx->skip_frame;
 
@@ -1252,6 +1255,17 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
 
     mp_set_av_packet(ctx->avpkt, pkt, &ctx->codec_timebase);
 
+    if (pkt && ctx->codec->dovi_split_au && pkt->dovi_au_id) {
+        struct dovi_au_tag tag = {
+            .id = pkt->dovi_au_id,
+            .el_expected = pkt->dovi_el_expected,
+            .corrupt = ctx->avpkt->flags & AV_PKT_FLAG_CORRUPT,
+        };
+        ctx->avpkt->opaque_ref = av_buffer_alloc(sizeof(tag));
+        if (ctx->avpkt->opaque_ref)
+            memcpy(ctx->avpkt->opaque_ref->data, &tag, sizeof(tag));
+    }
+
     int ret = avcodec_send_packet(avctx, pkt ? ctx->avpkt : NULL);
     if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
         return ret;
@@ -1335,6 +1349,19 @@ static int decode_frame(struct mp_filter *vd)
 
     mpi->dolby_vision_profile = ctx->codec->dv_profile;
     mpi->pts = mp_pts_from_av(ctx->pic->pts, &ctx->codec_timebase);
+    mpi->dovi_split_au = ctx->codec->dovi_split_au;
+    if (mpi->dovi_split_au && ctx->pic->opaque_ref &&
+        ctx->pic->opaque_ref->size == sizeof(struct dovi_au_tag)) {
+        struct dovi_au_tag tag;
+        memcpy(&tag, ctx->pic->opaque_ref->data, sizeof(tag));
+        mpi->dovi_au_id = tag.id;
+        mpi->dovi_el_expected = tag.el_expected;
+        mpi->dovi_pair_corrupt = tag.corrupt;
+    }
+    mpi->dovi_pair_pts = mpi->pts;
+    mpi->dovi_pair_pts_valid = ctx->pic->pts != AV_NOPTS_VALUE;
+    mpi->dovi_pair_corrupt |= !!(ctx->pic->flags & AV_FRAME_FLAG_CORRUPT) ||
+                             ctx->pic->decode_error_flags != 0;
     mpi->dts = mp_pts_from_av(ctx->pic->pkt_dts, &ctx->codec_timebase);
     mpi->pkt_duration = mp_pts_from_av(ctx->pic->duration, &ctx->codec_timebase);
     mpi->pkt_timebase = MPMAX(ctx->codec->timestamp_step, av_q2d(ctx->codec_timebase));

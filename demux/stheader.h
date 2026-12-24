@@ -180,6 +180,7 @@ struct mp_codec_params {
     bool dovi;
     uint8_t dv_profile;
     uint8_t dv_level;
+    bool dovi_split_au;     // BL/EL views must preserve the same split AU identity
     bool dv_el_present;     // BL and EL interleaved in this stream (Profile 7)
 
     // STREAM_VIDEO + STREAM_AUDIO

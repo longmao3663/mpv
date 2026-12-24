@@ -22,6 +22,13 @@
 #include <stddef.h>
 #include <inttypes.h>
 
+// Decoder COPY_OPAQUE payload for split Dolby Vision access units.
+struct dovi_au_tag {
+    uint64_t id;
+    bool el_expected;
+    bool corrupt;
+};
+
 // Holds one packet/frame/whatever
 typedef struct demux_packet {
     double pts;
@@ -45,6 +52,10 @@ typedef struct demux_packet {
     int stream;         // source stream index (typically sh_stream.index)
 
     bool keyframe;
+
+    // Nonzero identity assigned only to both views of one split DV AU.
+    uint64_t dovi_au_id;
+    bool dovi_el_expected;
 
     // backward playback
     bool back_restart : 1;  // restart point (reverse and return previous frames)

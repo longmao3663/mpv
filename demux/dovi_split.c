@@ -16,6 +16,7 @@
  */
 
 #include <string.h>
+#include <stdatomic.h>
 
 #include <libavcodec/avcodec.h>
 #include <libavcodec/bsf.h>
@@ -31,6 +32,9 @@
 #include "demux/stheader.h"
 #include "dovi_split.h"
 #include "mpv_talloc.h"
+
+// Never reuse an identity on seek, decoder re-init or stream change.
+static atomic_uint_fast64_t next_au = 1;
 
 struct mp_dovi_split {
     struct mp_log *log;
@@ -107,7 +111,8 @@ struct mp_dovi_split *mp_dovi_split_create(struct demuxer *demuxer,
     }
     for (int i = 0; i < par_out->nb_coded_side_data; i++) {
         const AVPacketSideData *sd = &par_out->coded_side_data[i];
-        if (sd->type != AV_PKT_DATA_DOVI_CONF)
+        if (sd->type != AV_PKT_DATA_DOVI_CONF ||
+            sd->size < sizeof(AVDOVIDecoderConfigurationRecord))
             continue;
         const AVDOVIDecoderConfigurationRecord *cfg = (const void *)sd->data;
         el->codec->dovi = true;
@@ -121,6 +126,8 @@ struct mp_dovi_split *mp_dovi_split_create(struct demuxer *demuxer,
 
     demux_add_sh_stream(demuxer, el);
     s->el = el;
+    bl->codec->dovi_split_au = true;
+    el->codec->dovi_split_au = true;
 
     // Bind BL and EL into a sh_stream_group.
     struct sh_stream_group *group = talloc_zero(bl, struct sh_stream_group);
@@ -143,6 +150,7 @@ void mp_dovi_split_reset(struct mp_dovi_split *s)
 {
     if (!s || !s->bsf)
         return;
+    av_packet_unref(s->staging);
     av_bsf_flush(s->bsf);
 }
 
@@ -159,6 +167,8 @@ struct demux_packet *mp_dovi_split_dispatch(struct mp_dovi_split *s,
 
     // av_bsf_send_packet takes ownership of the packet's buffer, so copy it,
     // to not steal it from caller.
+    bl_dp->dovi_au_id = atomic_fetch_add_explicit(&next_au, 1, memory_order_relaxed);
+    bl_dp->dovi_el_expected = false;
     AVPacket *copy = av_packet_alloc();
     if (!copy)
         return NULL;
@@ -169,6 +179,14 @@ struct demux_packet *mp_dovi_split_dispatch(struct mp_dovi_split *s,
     }
     memcpy(copy->data, bl_dp->buffer, bl_dp->len);
     copy->flags = bl_dp->keyframe ? AV_PKT_FLAG_KEY : 0;
+    if (bl_dp->avpacket)
+        copy->flags |= bl_dp->avpacket->flags & AV_PKT_FLAG_CORRUPT;
+    copy->opaque_ref = av_buffer_alloc(sizeof(bl_dp->dovi_au_id));
+    if (!copy->opaque_ref) {
+        av_packet_free(&copy);
+        return NULL;
+    }
+    memcpy(copy->opaque_ref->data, &bl_dp->dovi_au_id, sizeof(bl_dp->dovi_au_id));
 
     ret = av_bsf_send_packet(s->bsf, copy);
     av_packet_free(&copy);
@@ -190,10 +208,24 @@ struct demux_packet *mp_dovi_split_dispatch(struct mp_dovi_split *s,
         return NULL;
     }
 
+    // The current BSF returns the props of the input AU. Never label a
+    // delayed/unidentified output as belonging to this BL packet.
+    if (!s->staging->opaque_ref ||
+        s->staging->opaque_ref->size != sizeof(bl_dp->dovi_au_id) ||
+        memcmp(s->staging->opaque_ref->data, &bl_dp->dovi_au_id,
+               sizeof(bl_dp->dovi_au_id)) != 0) {
+        av_packet_unref(s->staging);
+        av_bsf_flush(s->bsf);
+        return NULL;
+    }
+
     struct demux_packet *dp =
         new_demux_packet_from_avpacket(s->demuxer->packet_pool, s->staging);
     if (dp) {
         // Mirror the BL packet's timing so the pairing filter can match by PTS.
+        dp->dovi_au_id = bl_dp->dovi_au_id;
+        bl_dp->dovi_el_expected = true;
+        dp->dovi_el_expected = true;
         dp->pts = bl_dp->pts;
         dp->dts = bl_dp->dts;
         dp->duration = bl_dp->duration;

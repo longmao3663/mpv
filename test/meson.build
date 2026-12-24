@@ -121,6 +121,10 @@ test('format', format)
 hdr210_dovi = executable('hdr210-dovi', 'hdr210_dovi.c', include_directories: incdir)
 test('hdr210-dovi', hdr210_dovi)
 
+dovi_pair_identity = executable('dovi-pair-identity', 'dovi_pair_identity.c',
+                               include_directories: incdir, dependencies: libm)
+test('dovi-pair-identity', dovi_pair_identity)
+
 language = executable('language', files('language.c'), include_directories: incdir, link_with: test_utils)
 test('language', language)
 

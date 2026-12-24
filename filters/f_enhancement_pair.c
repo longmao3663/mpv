@@ -22,14 +22,16 @@
 #include "demux/stheader.h"
 #include "f_decoder_wrapper.h"
 #include "f_enhancement_pair.h"
+#include "dovi_pair_identity.h"
 #include "filter_internal.h"
 #include "video/mp_image.h"
-
-// PTS-match tolerance, in seconds.
-#define PTS_MATCH_TOLERANCE 1e-6
+#include "osdep/threads.h"
+#include "osdep/timer.h"
 
 // Number of frames hold for matching.
 #define QUEUE_MAX MP_ENHANCEMENT_PAIR_QUEUE_MAX
+// Full BL queue does not imply EL absence: decoders run asynchronously.
+#define EL_QUEUE_WAIT_SEC 0.5
 
 struct priv {
     struct mp_decoder_wrapper *el_dec;
@@ -43,16 +45,81 @@ struct priv {
 
     bool bl_eof;
     bool el_eof;
-    bool el_seen;
+
+    // One passive wakeup timer, armed only when BL backpressure would
+    // otherwise force an unmatched frame. Rearm only after a match or reset.
+    mp_mutex wait_lock;
+    mp_cond wait_cond;
+    mp_thread wait_thread;
+    bool wait_initialized, wait_thread_valid, wait_stop;
+    enum dovi_pair_wait_budget wait_budget;
+    int64_t wait_deadline;
 };
 
-static int pts_cmp(double a, double b)
+static MP_THREAD_VOID pair_wait_thread(void *ptr)
 {
-    if (a == MP_NOPTS_VALUE || b == MP_NOPTS_VALUE)
-        return 0;
-    if (a < b - PTS_MATCH_TOLERANCE) return -1;
-    if (a > b + PTS_MATCH_TOLERANCE) return  1;
-    return 0;
+    struct mp_filter *f = ptr;
+    struct priv *p = f->priv;
+    mp_mutex_lock(&p->wait_lock);
+    while (!p->wait_stop) {
+        if (!p->wait_deadline) {
+            mp_cond_wait(&p->wait_cond, &p->wait_lock);
+            continue;
+        }
+        if (mp_time_ns() < p->wait_deadline) {
+            mp_cond_timedwait_until(&p->wait_cond, &p->wait_lock,
+                                    p->wait_deadline);
+            continue;
+        }
+        p->wait_deadline = 0;
+        dovi_pair_wait_timeout(&p->wait_budget);
+        mp_mutex_unlock(&p->wait_lock);
+        mp_filter_wakeup(f);
+        mp_mutex_lock(&p->wait_lock);
+    }
+    mp_mutex_unlock(&p->wait_lock);
+    MP_THREAD_RETURN();
+}
+
+static void recover_wait_budget(struct priv *p)
+{
+    if (!p->wait_thread_valid)
+        return;
+    mp_mutex_lock(&p->wait_lock);
+    p->wait_deadline = 0;
+    dovi_pair_wait_recover(&p->wait_budget);
+    mp_cond_signal(&p->wait_cond);
+    mp_mutex_unlock(&p->wait_lock);
+}
+
+static bool wait_for_el_expired(struct priv *p)
+{
+    if (!p->wait_thread_valid)
+        return true;
+    mp_mutex_lock(&p->wait_lock);
+    bool expired = p->wait_budget == DOVI_WAIT_EXHAUSTED;
+    if (dovi_pair_wait_arm(&p->wait_budget)) {
+        p->wait_deadline = mp_time_ns_add(mp_time_ns(), EL_QUEUE_WAIT_SEC);
+        mp_cond_signal(&p->wait_cond);
+    }
+    mp_mutex_unlock(&p->wait_lock);
+    return expired;
+}
+
+static struct dovi_pair_identity image_identity(struct mp_image *img)
+{
+    return (struct dovi_pair_identity) {
+        .au = img->dovi_au_id,
+        .pts = img->dovi_pair_pts,
+        .split_au = img->dovi_split_au,
+        .pts_valid = img->dovi_pair_pts_valid,
+        .corrupt = img->dovi_pair_corrupt,
+    };
+}
+
+static bool matches(struct mp_image *bl, struct mp_image *el)
+{
+    return dovi_pair_matches(image_identity(bl), image_identity(el));
 }
 
 // Pull available frames from `pin` into `queue` until either no data is
@@ -72,7 +139,12 @@ static void drain_pin(struct mp_filter *f, struct mp_pin *pin,
             mp_frame_unref(&fr);
             continue;
         }
-        MP_TARRAY_APPEND(f->priv, *queue, *num, fr.data);
+        struct mp_image *im = fr.data;
+        MP_TRACE(f, "pair input %s au=%" PRIu64 " split=%d pts=%.6f valid=%d corrupt=%d\n",
+                 pin == f->ppins[0] ? "BL" : "EL", im->dovi_au_id,
+                 im->dovi_split_au, im->dovi_pair_pts, im->dovi_pair_pts_valid,
+                 im->dovi_pair_corrupt);
+        MP_TARRAY_APPEND(f->priv, *queue, *num, im);
     }
 }
 
@@ -123,8 +195,6 @@ static void pair_process(struct mp_filter *f)
 
     drain_pin(f, in, &p->bl_pending, &p->num_bl_pending, &p->bl_eof);
     drain_pin(f, p->el_in, &p->el_pending, &p->num_el_pending, &p->el_eof);
-    if (p->num_el_pending > 0)
-        p->el_seen = true;
 
     while (mp_pin_in_needs_data(out)) {
         if (p->num_bl_pending == 0) {
@@ -137,20 +207,30 @@ static void pair_process(struct mp_filter *f)
         }
 
         struct mp_image *bl = p->bl_pending[0];
-        int cmp = p->num_el_pending > 0
-                ? pts_cmp(p->el_pending[0]->pts, bl->pts) : 0;
-
-        // EL older than BL: its BL partner already left or never arrived.
-        if (p->num_el_pending > 0 && cmp < 0) {
-            MP_VERBOSE(f, "dropping stale EL %.6f (oldest BL %.6f)\n",
-                       p->el_pending[0]->pts, bl->pts);
-            pop_head(&p->el_pending, &p->num_el_pending);
-            continue;
+        // Search by exact AU identity (split stream) or valid decoded PTS
+        // (separate tracks). AU numbers are in decode order, not display order:
+        // never use numeric AU order to discard frames when B frames reorder.
+        int match = -1;
+        int num_matches = 0;
+        for (int i = 0; i < p->num_el_pending; i++) {
+            if (matches(bl, p->el_pending[i])) {
+                match = i;
+                num_matches++;
+            }
         }
-
-        if (p->num_el_pending > 0 && cmp == 0) {
-            struct mp_image *el = take_head(&p->el_pending, &p->num_el_pending);
+        if (num_matches == 1) {
+            // Avoid known ambiguous duplicate timestamp/AU matches.
+            for (int i = 1; i < p->num_bl_pending; i++)
+                if (matches(p->bl_pending[i], p->el_pending[match]))
+                    num_matches++;
+        }
+        if (num_matches == 1) {
+            recover_wait_budget(p);
+            struct mp_image *el = p->el_pending[match];
+            MP_TARRAY_REMOVE_AT(p->el_pending, p->num_el_pending, match);
             take_head(&p->bl_pending, &p->num_bl_pending);
+            MP_VERBOSE(f, "associated BL/EL au=%" PRIu64 "/%" PRIu64 " pts=%.6f/%.6f\n",
+                       bl->dovi_au_id, el->dovi_au_id, bl->pts, el->pts);
             inherit_dovi_from_el(bl, el);
             if (bl->params.no_enhancement_layer) {
                 talloc_free(el);
@@ -161,21 +241,38 @@ static void pair_process(struct mp_filter *f)
             continue;
         }
 
-        // No EL match for the oldest BL. Hold BL unless we have affirmative
-        // evidence no EL is coming.
-        bool give_up = p->el_eof ||
-                       (p->num_el_pending > 0 && cmp > 0) ||
-                       (p->num_bl_pending >= QUEUE_MAX && p->el_seen);
+        // Drop invalid/known stale EL. Only real timestamps can establish
+        // display order; AU identities alone are insufficient for ordering.
+        if (p->num_el_pending) {
+            struct mp_image *el = p->el_pending[0];
+            if (el->dovi_pair_corrupt ||
+                (el->dovi_pair_pts_valid && bl->dovi_pair_pts_valid &&
+                 el->dovi_pair_pts < bl->dovi_pair_pts - DOVI_PAIR_PTS_TOLERANCE)) {
+                pop_head(&p->el_pending, &p->num_el_pending);
+                continue;
+            }
+        }
+
+        // Splitter explicitly knows whether this AU yielded EL data. If so,
+        // do not abandon it merely because the independent EL decoder was
+        // slower. The full-queue timer guarantees progress without busy waiting
+        // even when demux/decode cannot deliver the expected EL. A timed out
+        // episode stays BL-only (still processing incoming EL and attempting
+        // exact matches) until a successful pair or seek/reset; never incur
+        // the same full timeout for every frame of a damaged region.
+        bool no_split_el = bl->dovi_split_au && bl->dovi_au_id &&
+                           !bl->dovi_el_expected;
+        bool give_up = p->el_eof || bl->dovi_pair_corrupt || no_split_el ||
+                       p->num_el_pending >= QUEUE_MAX;
+        if (!give_up && p->num_bl_pending >= QUEUE_MAX)
+            give_up = wait_for_el_expired(p);
         if (!give_up)
             return;
 
-        MP_VERBOSE(f, "emitting BL %.6f alone (%s; bl_pending=%d el_pending=%d"
-                   " el head %.6f)\n", bl->pts,
-                   p->el_eof ? "el_eof" :
-                   (p->num_el_pending > 0 && cmp > 0) ? "el_newer" : "queue_full",
-                   p->num_bl_pending, p->num_el_pending,
-                   p->num_el_pending > 0 ? p->el_pending[0]->pts : -1.0);
-
+        MP_VERBOSE(f, "emitting unmatched BL %.6f (bl_pending=%d el_pending=%d)\n",
+                   bl->pts, p->num_bl_pending, p->num_el_pending);
+        if (p->num_el_pending >= QUEUE_MAX)
+            pop_head(&p->el_pending, &p->num_el_pending);
         take_head(&p->bl_pending, &p->num_bl_pending);
         bl->enhancement_layer = NULL;
         mp_pin_in_write(out, MAKE_FRAME(MP_FRAME_VIDEO, bl));
@@ -185,18 +282,29 @@ static void pair_process(struct mp_filter *f)
 static void pair_reset(struct mp_filter *f)
 {
     struct priv *p = f->priv;
+    recover_wait_budget(p);
     while (p->num_bl_pending)
         pop_head(&p->bl_pending, &p->num_bl_pending);
     while (p->num_el_pending)
         pop_head(&p->el_pending, &p->num_el_pending);
     p->bl_eof = false;
     p->el_eof = false;
-    p->el_seen = false;
 }
 
 static void pair_destroy(struct mp_filter *f)
 {
     struct priv *p = f->priv;
+    if (p->wait_thread_valid) {
+        mp_mutex_lock(&p->wait_lock);
+        p->wait_stop = true;
+        mp_cond_signal(&p->wait_cond);
+        mp_mutex_unlock(&p->wait_lock);
+        mp_thread_join(p->wait_thread);
+    }
+    if (p->wait_initialized) {
+        mp_cond_destroy(&p->wait_cond);
+        mp_mutex_destroy(&p->wait_lock);
+    }
     while (p->num_bl_pending)
         pop_head(&p->bl_pending, &p->num_bl_pending);
     while (p->num_el_pending)
@@ -234,6 +342,15 @@ struct mp_filter *mp_enhancement_pair_create(struct mp_filter *parent,
         talloc_free(f);
         return NULL;
     }
+    mp_mutex_init(&p->wait_lock);
+    mp_cond_init(&p->wait_cond);
+    p->wait_initialized = true;
+    if (mp_thread_create(&p->wait_thread, pair_wait_thread, f)) {
+        MP_WARN(f, "Could not create EL queue timer; rendering base layer only.\n");
+        talloc_free(f);
+        return NULL;
+    }
+    p->wait_thread_valid = true;
     p->el_in = p->el_dec->f->pins[0];
     mp_pin_set_manual_connection_for(p->el_in, f);
 

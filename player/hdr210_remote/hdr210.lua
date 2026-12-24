@@ -383,6 +383,15 @@ local function apply()
     starting_passthrough = false
     local profile = mp.get_property_number('current-tracks/video/dolby-vision-profile', 0)
     local dovi = profile == 5
+    local native_dv = profile == 7 or (not dovi and
+        (mp.get_property_native('video-frame-info/dolby-vision-el-associated') == true or
+         mp.get_property_native('video-frame-info/dolby-vision-bl-parsed-metadata') == true or
+         mp.get_property_native('video-frame-info/dolby-vision-bl-rpu-buffer') == true))
+    if requested and native_dv then
+        clear()
+        publish('Dolby Vision · MPV 原生处理 / Native mpv Dolby Vision')
+        return
+    end
     local hdr10 = p and p.gamma == 'pq' and p.primaries == 'bt.2020' and
         p.colormatrix == 'bt.2020-ncl' and not dovi
     if not requested or not p or not (hdr10 or dovi) then

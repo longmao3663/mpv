@@ -17,6 +17,7 @@
 
 #include <float.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <inttypes.h>
 #include <string.h>
 #include <stdbool.h>
@@ -33,6 +34,7 @@
 #endif
 #include <libavutil/avstring.h>
 #include <libavutil/common.h>
+#include <libavutil/dovi_meta.h>
 #include <libavutil/timecode.h>
 
 #include "mpv_talloc.h"
@@ -2162,6 +2164,20 @@ static int get_track_entry(int item, int action, void *arg, void *ctx)
         }
     }
 
+    // A configuration record declares the stream format; it is not evidence
+    // that any particular frame contains a valid RPU or decoded EL.
+    AVDOVIDecoderConfigurationRecord cfg = {0};
+    const AVPacketSideData *dvconf = p.lav_codecpar
+        ? av_packet_side_data_get(p.lav_codecpar->coded_side_data,
+                                  p.lav_codecpar->nb_coded_side_data,
+                                  AV_PKT_DATA_DOVI_CONF)
+        : NULL;
+    bool has_dvconf = dvconf && dvconf->data &&
+        dvconf->size >= offsetof(AVDOVIDecoderConfigurationRecord,
+                                 dv_bl_signal_compatibility_id) + sizeof(uint8_t);
+    if (has_dvconf)
+        memcpy(&cfg, dvconf->data, MPMIN(sizeof(cfg), dvconf->size));
+
     bool has_crop = mp_rect_w(p.crop) > 0 && mp_rect_h(p.crop) > 0;
     struct m_sub_property props[] = {
         {"id",          SUB_PROP_INT(track->user_tid)},
@@ -2238,6 +2254,14 @@ static int get_track_entry(int item, int action, void *arg, void *ctx)
                         .unavailable = !p.dovi},
         {"dolby-vision-level", SUB_PROP_INT(p.dv_level),
                         .unavailable = !p.dovi},
+        {"dolby-vision-compatibility-id", SUB_PROP_INT(cfg.dv_bl_signal_compatibility_id),
+                        .unavailable = !has_dvconf},
+        {"dolby-vision-rpu-declared", SUB_PROP_BOOL(!!cfg.rpu_present_flag),
+                        .unavailable = !has_dvconf},
+        {"dolby-vision-bl-declared", SUB_PROP_BOOL(!!cfg.bl_present_flag),
+                        .unavailable = !has_dvconf},
+        {"dolby-vision-el-declared", SUB_PROP_BOOL(!!cfg.el_present_flag),
+                        .unavailable = !has_dvconf},
         {"metadata", SUB_PROP_KEYVALUE_LIST(tag_list),
                         .unavailable = !tags->num_keys},
         {0}
@@ -2778,6 +2802,86 @@ static int mp_property_vd_imgparams(void *ctx, struct m_property *prop,
     return M_PROPERTY_UNAVAILABLE;
 }
 
+// Inspect FFmpeg's frame side data without dereferencing unchecked offsets.
+struct dv_frame_observation {
+    bool raw_rpu, parsed_metadata, residual_known, residual_enabled;
+    const char *el_type;
+};
+
+static struct dv_frame_observation observe_dv_frame(const struct mp_image *img)
+{
+    struct dv_frame_observation result = {0};
+    if (!img)
+        return result;
+
+    for (int i = 0; i < img->num_ff_side_data; i++) {
+        const struct mp_ff_side_data *sd = &img->ff_side_data[i];
+        const AVBufferRef *buf = sd->buf;
+        if (!buf || !buf->data || !buf->size)
+            continue;
+        if (sd->type == AV_FRAME_DATA_DOVI_RPU_BUFFER)
+            result.raw_rpu = true;
+        if (sd->type != AV_FRAME_DATA_DOVI_METADATA)
+            continue;
+
+        // Only copy the fixed prefix/fields needed, not unknown ABI extensions.
+        const size_t prefix_size = offsetof(AVDOVIMetadata, color_offset) +
+                                   sizeof(size_t);
+        if (buf->size < prefix_size)
+            continue;
+        AVDOVIMetadata meta = {0};
+        memcpy(&meta, buf->data, prefix_size);
+        const size_t header_size = offsetof(AVDOVIRpuDataHeader, disable_residual_flag)
+                                   + sizeof(uint8_t);
+        const size_t map_size = offsetof(AVDOVIDataMapping, nlq_method_idc) +
+                                sizeof(enum AVDOVINLQMethod);
+        if (meta.header_offset < prefix_size || meta.header_offset > buf->size ||
+            buf->size - meta.header_offset < header_size ||
+            meta.mapping_offset < meta.header_offset + header_size ||
+            meta.mapping_offset > buf->size ||
+            buf->size - meta.mapping_offset < map_size ||
+            meta.color_offset < meta.mapping_offset + map_size ||
+            meta.color_offset >= buf->size)
+            continue;
+        AVDOVIRpuDataHeader header = {0};
+        enum AVDOVINLQMethod nlq;
+        memcpy(&header, buf->data + meta.header_offset, header_size);
+        memcpy(&nlq, buf->data + meta.mapping_offset +
+               offsetof(AVDOVIDataMapping, nlq_method_idc), sizeof(nlq));
+        if (header.rpu_type != 2)
+            continue;
+        result.parsed_metadata = true;
+        result.residual_known = header.disable_residual_flag <= 1 &&
+            (header.disable_residual_flag
+             ? nlq == AV_DOVI_NLQ_NONE
+             : header.el_spatial_resampling_filter_flag == 1 &&
+               nlq == AV_DOVI_NLQ_LINEAR_DZ);
+        result.residual_enabled = !header.disable_residual_flag;
+
+        // A Profile 7-shaped RPU can carry a neutral residual transform (MEL).
+        // A nonzero residual flag alone must not be treated as FEL. Inspect
+        // all three components' normalized fixed-point NLQ coefficients.
+        const size_t coeff_offset = offsetof(AVDOVIDataMapping, nlq);
+        AVDOVINLQParams coeff[3];
+        if (result.residual_known && result.residual_enabled &&
+            header.vdr_rpu_profile == 1 && header.vdr_bit_depth == 12 &&
+            !(header.rpu_format & 0x700) &&
+            header.coef_log2_denom >= 13 && header.coef_log2_denom <= 32 &&
+            meta.color_offset - meta.mapping_offset >= coeff_offset + sizeof(coeff)) {
+            memcpy(coeff, buf->data + meta.mapping_offset + coeff_offset, sizeof(coeff));
+            const uint64_t unit = UINT64_C(1) << header.coef_log2_denom;
+            bool neutral = true;
+            for (int c = 0; c < 3; c++) {
+                if (coeff[c].nlq_offset || coeff[c].vdr_in_max != unit ||
+                    coeff[c].linear_deadzone_slope || coeff[c].linear_deadzone_threshold)
+                    neutral = false;
+            }
+            result.el_type = neutral ? "MEL" : "FEL";
+        }
+    }
+    return result;
+}
+
 static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
                                         int action, void *arg)
 {
@@ -2828,8 +2932,28 @@ static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
         }
     }
 
+    struct dv_frame_observation bl = observe_dv_frame(f);
+    struct dv_frame_observation el = observe_dv_frame(f->enhancement_layer);
+    // A pair can carry the RPU on either layer. Do not infer MEL/FEL from
+    // a declared profile, or infer a rendered EL from a decoded pair.
+    struct dv_frame_observation source = bl.parsed_metadata ? bl : el;
+    bool mapped_metadata = !f->params.no_dovi && f->params.repr.dovi && f->dovi;
+    bool paired_el = !!f->enhancement_layer && !f->params.no_enhancement_layer;
+
     struct m_sub_property props[] = {
         {"picture-type",    SUB_PROP_STR(pict_type), .unavailable = !pict_type},
+        {"dolby-vision-bl-rpu-buffer", SUB_PROP_BOOL(bl.raw_rpu)},
+        {"dolby-vision-bl-parsed-metadata", SUB_PROP_BOOL(bl.parsed_metadata)},
+        {"dolby-vision-el-rpu-buffer", SUB_PROP_BOOL(el.raw_rpu),
+                        .unavailable = !paired_el},
+        {"dolby-vision-el-parsed-metadata", SUB_PROP_BOOL(el.parsed_metadata),
+                        .unavailable = !paired_el},
+        {"dolby-vision-mapped-metadata", SUB_PROP_BOOL(mapped_metadata)},
+        {"dolby-vision-el-associated", SUB_PROP_BOOL(paired_el)},
+        {"dolby-vision-residual-signaled", SUB_PROP_BOOL(source.residual_enabled),
+                        .unavailable = !source.residual_known},
+        {"dolby-vision-el-type-signaled", SUB_PROP_STR(source.el_type),
+                        .unavailable = !source.el_type},
         {"interlaced",      SUB_PROP_BOOL(!!(f->fields & MP_IMGFIELD_INTERLACED))},
         {"tff",             SUB_PROP_BOOL(!!(f->fields & MP_IMGFIELD_TOP_FIRST))},
         {"repeat",          SUB_PROP_BOOL(!!(f->fields & MP_IMGFIELD_REPEAT_FIRST))},

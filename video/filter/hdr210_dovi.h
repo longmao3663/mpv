@@ -13,4 +13,12 @@ static inline bool hdr210_dovi_dimensions_supported(int width, int height)
 #endif
 }
 
+// A Profile 7 stream can regain RPU/EL after seek, so its base fallback
+// remains owned by native playback. Other parsed DV profiles are not HDR10.
+// Profile 5 keeps the existing explicitly supported HDR210 reconstruction.
+static inline bool hdr210_dovi_native_required(int profile, bool has_dovi, bool has_el)
+{
+    return profile == 7 || has_el || (profile != 5 && has_dovi);
+}
+
 #endif

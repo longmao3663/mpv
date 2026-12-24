@@ -843,6 +843,8 @@ done:
 static void correct_video_pts(struct priv *p, struct mp_image *mpi)
 {
     mpi->pts *= p->play_dir;
+    if (mpi->dovi_pair_pts_valid)
+        mpi->dovi_pair_pts *= p->play_dir;
 
     if (!p->opts->correct_pts || mpi->pts == MP_NOPTS_VALUE) {
         double fps = p->fps > 0 ? p->fps : 25;

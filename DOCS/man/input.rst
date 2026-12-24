@@ -3123,6 +3123,43 @@ Property list
     ``video-frame-info/estimated-smpte-timecode``
         Estimated timecode based on the current playback position and frame count.
 
+    ``video-frame-info/dolby-vision-bl-rpu-buffer``,
+    ``video-frame-info/dolby-vision-el-rpu-buffer``
+        Whether a non-empty RPU buffer is attached as side data to the current
+        VO-input image or associated enhancement-layer image. This is not a
+        claim that the RPU was parsed successfully. The EL entry is unavailable
+        when no EL is associated.
+
+    ``video-frame-info/dolby-vision-bl-parsed-metadata``,
+    ``video-frame-info/dolby-vision-el-parsed-metadata``
+        Whether the corresponding image contains FFmpeg's parsed Dolby Vision
+        side data with the expected header, mapping and color offsets.
+        Does not certify the bitstream or all coefficients. The EL entry is
+        unavailable when no EL is associated.
+
+    ``video-frame-info/dolby-vision-mapped-metadata``
+        Whether the current VO-input image has Dolby Vision metadata mapped
+        into its libplacebo color representation and has not disabled it.
+        This does not certify that the renderer applied it.
+
+    ``video-frame-info/dolby-vision-el-associated``
+        Whether a decoded EL is attached to this VO-input image and is not
+        disabled. Does not imply successful GPU mapping or FEL reconstruction.
+
+    ``video-frame-info/dolby-vision-residual-signaled``
+        Residual reconstruction signal in the parsed metadata (prefer BL
+        metadata, otherwise EL). Available only when the residual flag and
+        NLQ method are consistent. A false value is not by itself evidence of
+        MEL; a true value signals residual reconstruction, not that the EL
+        was decoded, combined or rendered.
+
+    ``video-frame-info/dolby-vision-el-type-signaled``
+        ``MEL`` or ``FEL`` if the parsed RPU has the expected Profile 7 header
+        fields and linear NLQ parameters. A neutral three-channel NLQ transform
+        signals MEL. Otherwise a non-neutral transform signals FEL. Unavailable
+        for unknown or unsupported metadata. This property reports RPU
+        signaling rather than successful EL decoding or rendering.
+
 ``container-fps``
     Container FPS. This can easily contain bogus values. For videos that use
     modern container formats or video codecs, this will often be incorrect.
@@ -3746,8 +3783,20 @@ Property list
         these properties unavailable instead in this case.
 
     ``track-list/N/dolby-vision-profile``, ``track-list/N/dolby-vision-level``
-        Dolby Vision profile and level. May not be available if the container
-        does not provide this information.
+        Dolby Vision profile and level declared by the container. These do not
+        establish that an RPU was parsed or that an enhancement layer was used.
+        May not be available if the container does not provide this information.
+
+    ``track-list/N/dolby-vision-compatibility-id``
+        Base-layer signal compatibility ID in the stream configuration record
+        (e.g. 1 for HDR10, 4 for HLG in Profile 8).
+
+    ``track-list/N/dolby-vision-rpu-declared``,
+    ``track-list/N/dolby-vision-bl-declared``,
+    ``track-list/N/dolby-vision-el-declared``
+        RPU, base-layer and enhancement-layer presence flags declared in the
+        stream configuration record. Unavailable when the record is absent.
+        These flags do not report decoder or renderer success.
 
     ``track-list/N/metadata``,
         Works like the ``metadata`` property, but it accesses metadata that is
@@ -3807,6 +3856,10 @@ Property list
                 "replaygain-album-gain" MPV_FORMAT_DOUBLE
                 "dolby-vision-profile" MPV_FORMAT_INT64
                 "dolby-vision-level" MPV_FORMAT_INT64
+                "dolby-vision-compatibility-id" MPV_FORMAT_INT64
+                "dolby-vision-rpu-declared" MPV_FORMAT_FLAG
+                "dolby-vision-bl-declared" MPV_FORMAT_FLAG
+                "dolby-vision-el-declared" MPV_FORMAT_FLAG
                 "metadata"           MPV_FORMAT_NODE_MAP
                     (key and string value for each metadata entry)
 

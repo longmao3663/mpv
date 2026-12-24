@@ -568,6 +568,12 @@ void mp_image_copy_attributes(struct mp_image *dst, struct mp_image *src)
     dst->dts = src->dts;
     dst->pkt_duration = src->pkt_duration;
     dst->pkt_timebase = src->pkt_timebase;
+    dst->dovi_au_id = src->dovi_au_id;
+    dst->dovi_pair_pts = src->dovi_pair_pts;
+    dst->dovi_pair_pts_valid = src->dovi_pair_pts_valid;
+    dst->dovi_split_au = src->dovi_split_au;
+    dst->dovi_el_expected = src->dovi_el_expected;
+    dst->dovi_pair_corrupt = src->dovi_pair_corrupt;
     dst->params.vflip = src->params.vflip;
     dst->params.rotate = src->params.rotate;
     dst->params.stereo3d = src->params.stereo3d;
@@ -1171,7 +1177,9 @@ struct mp_image *mp_image_from_av_frame(struct AVFrame *src)
     if (sd)
         dst->params.stereo3d = mp_stereo3d_from_av((const AVStereo3D *)sd->data);
 
-    if (src->opaque_ref) {
+    // Only restore the opaque image parameters created by mp_image_to_av_frame.
+    // Decoder COPY_OPAQUE may carry a smaller packet identity instead.
+    if (src->opaque_ref && src->opaque_ref->size == sizeof(struct mp_image_params)) {
         struct mp_image_params *p = (void *)src->opaque_ref->data;
         dst->params.stereo3d = p->stereo3d;
         // Might be incorrect if colorspace changes.

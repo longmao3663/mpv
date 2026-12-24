@@ -112,6 +112,13 @@ typedef struct mp_image {
     /* only after decoder */
     double dts, pkt_duration;
     double pkt_timebase;
+    // Decoder provenance, before timestamp correction/synthesis.
+    uint64_t dovi_au_id;
+    double dovi_pair_pts;
+    bool dovi_pair_pts_valid;
+    bool dovi_split_au;
+    bool dovi_el_expected;
+    bool dovi_pair_corrupt;
     /* container reported FPS; can be incorrect, or 0 if unknown */
     double nominal_fps;
     /* for private use */

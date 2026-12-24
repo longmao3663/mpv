@@ -30,6 +30,7 @@ local function fixture(params)
         ['gpu-api'] = api,
         ['current-vo'] = vo, vo = vo, ['options/hdr210-signal'] = params.h3 == false and nil or 'legacy',
         ['video-dec-params'] = source, ['current-tracks/video/dolby-vision-profile'] = profile,
+        ['video-frame-info/dolby-vision-bl-parsed-metadata'] = params.has_rpu,
         ['hdr210-output'] = params.out or {['hdr10-capable'] = params.cap == true},
     }
     if params.h3 == false then value['options/hdr210-signal'] = nil end
@@ -193,6 +194,9 @@ check('split cannot be raw pass', {policy=passthrough, mode='split', out=reply('
     {'hdr10', 'mapped-hdr10', true, true, true})
 check('P5 auto stays mapped', {profile=5}, {'hdr10', 'pending', true, true})
 check('P5 is never raw pass', {profile=5, policy=passthrough}, {'hdr10', 'pending', true, true})
+check('P7 stays native even without EL during seek', {profile=7}, {'legacy', 'native', false})
+check('P8 RPU stays native', {profile=8, has_rpu=true}, {'legacy', 'native', false})
+check('Undeclared parsed RPU stays native', {has_rpu=true}, {'legacy', 'native', false})
 check('P8 base fallback', {profile=8, policy=passthrough}, {'sdr', 'pending', true})
 check('external LUT unavailable', {policy=lut, cap=true}, {'sdr', 'native', false})
 check('incompatible decoder', {unsupported=true}, {'sdr', 'native', false})

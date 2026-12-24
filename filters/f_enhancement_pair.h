@@ -29,7 +29,8 @@ struct sh_stream;
 // Reads base-layer (BL) mp_image frames from its input pin, decodes the
 // enhancement-layer (EL) stream `el_sh` via an internal mp_decoder_wrapper,
 // and attaches each decoded EL frame as `mpi->enhancement_layer` of the BL
-// frame with the matching PTS. Unmatched BL frames are forwarded unchanged
+// frame with the matching split-AU identity, or valid decoded PTS for
+// independent tracks. Unmatched BL frames are forwarded unchanged
 // (BL-only fallback).
 //
 // `el_sh` must be a dependent sibling of the BL stream via sh_stream_group,

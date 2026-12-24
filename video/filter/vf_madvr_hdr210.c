@@ -79,6 +79,7 @@ struct priv {
     uint8_t *packet;
 #endif
     bool native_gpu, native_dovi_fallback, native_dovi_missing;
+    bool other_dovi_warned;
     struct hdr210_gpu *graph;
     AVBufferRef *native_device_ref, *native_pool;
     int pool_w, pool_h;
@@ -99,6 +100,18 @@ static bool native_dovi_supported(const struct mp_image *in)
     return in->dolby_vision_profile == 5 && in->params.repr.dovi &&
            !in->enhancement_layer && hdr210_dovi_dimensions_supported(in->w, in->h) &&
            crop.x0 == 0 && crop.y0 == 0 && crop.x1 == in->w && crop.y1 == in->h;
+}
+
+static bool preserve_native_dovi(const struct mp_image *in)
+{
+    bool has_dovi = in->dovi || in->params.repr.dovi;
+    for (int i = 0; !has_dovi && i < in->num_ff_side_data; i++) {
+        enum AVFrameSideDataType type = in->ff_side_data[i].type;
+        has_dovi = type == AV_FRAME_DATA_DOVI_METADATA ||
+                   type == AV_FRAME_DATA_DOVI_RPU_BUFFER;
+    }
+    return hdr210_dovi_native_required(in->dolby_vision_profile, has_dovi,
+                                       in->enhancement_layer != NULL);
 }
 
 static void native_dovi_clear_metadata(struct mp_image *out)
@@ -1009,7 +1022,7 @@ static void reset(struct mp_filter *f)
         if (p->opts->gpu.compare)
             p->failed = false;
         hdr210_gpu_reset(p->graph);
-        p->native_dovi_fallback = p->native_dovi_missing = false;
+        p->native_dovi_fallback = p->native_dovi_missing = p->other_dovi_warned = false;
         // Vulkan keeps its pool: libmadvr caches framebuffers for the pool's images.
         if (!p->use_vulkan) {
             av_buffer_unref(&p->native_pool);
@@ -1053,6 +1066,13 @@ static void process_compare(struct mp_filter *f)
             return;
         struct mp_image *in = frame.data;
         mp_image_unrefp(&in->hdr210_compare);
+        if (preserve_native_dovi(in)) {
+            if (!p->other_dovi_warned)
+                MP_WARN(f, "HDR210: keeping native Dolby Vision/EL path; no comparison image produced.\n");
+            p->other_dovi_warned = true;
+            mp_pin_in_write(f->ppins[1], frame);
+            return;
+        }
         if (!p->failed)
             in->hdr210_compare = native_render(f, in);
         p->native_dovi_missing = false;
@@ -1100,6 +1120,13 @@ static void process(struct mp_filter *f)
         if (drop_invalid_dovi_frame(f, &frame))
             return;
         struct mp_image *in = frame.data;
+        if (preserve_native_dovi(in)) {
+            if (!p->other_dovi_warned)
+                MP_WARN(f, "HDR210: preserving native Dolby Vision/EL instead of remapping as HDR10.\n");
+            p->other_dovi_warned = true;
+            mp_pin_in_write(f->ppins[1], frame);
+            return;
+        }
         bool dovi = in->params.repr.sys == PL_COLOR_SYSTEM_DOLBYVISION;
         struct mp_image *out = dovi && p->native_dovi_fallback ? NULL : native_render(f, in);
         p->native_dovi_missing = false;
@@ -1136,7 +1163,8 @@ native_error:
     }
     if (frame.type != MP_FRAME_VIDEO) goto error;
     struct mp_image *in = frame.data;
-    if (in->w != 3840 || in->h != 2160 || in->imgfmt != IMGFMT_420P10 ||
+    if (preserve_native_dovi(in) ||
+        in->w != 3840 || in->h != 2160 || in->imgfmt != IMGFMT_420P10 ||
         in->params.color.transfer != PL_COLOR_TRC_PQ ||
         in->params.color.primaries != PL_COLOR_PRIM_BT_2020 ||
         in->params.repr.sys != PL_COLOR_SYSTEM_BT_2020_NC ||
