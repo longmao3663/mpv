@@ -81,11 +81,19 @@ static void cb1_route_submitted(struct mppl_video *p, bool accepted, bool retry)
         const struct mp_cb1_render_receipt *r = &p->cb1_render_receipt;
         MP_VERBOSE(p, "CB1 Reference %s submitted epoch=%" PRIu64 " picture=%" PRIu64
                       " layer=%s el-associated=%d fel-reconstructed=%d"
-                      " BL=%dx%d EL=%dx%d metadata-bytes=%zu\n",
+                      " BL=%dx%d EL=%dx%d metadata-bytes=%zu"
+#if HAVE_CB1_D3D11_ADAPTER
+                      " sdr-peak-nits=%.9g"
+#endif
+                      "\n",
                    p->cb1_mode == MP_CB1_HDR10 ? "HDR10" : "SDR",
                    p->cb1_ticket.epoch, p->cb1_ticket.sequence,
                    mp_cb1_layer_name(r->layer), r->el_associated, r->fel_reconstructed,
-                   r->bl_w, r->bl_h, r->el_w, r->el_h, r->metadata_size);
+                   r->bl_w, r->bl_h, r->el_w, r->el_h, r->metadata_size
+#if HAVE_CB1_D3D11_ADAPTER
+                   , (double)r->sdr_peak_nits
+#endif
+                   );
     } else if (retry) {
         MP_VERBOSE(p, "CB1 Reference presentation deferred by swapchain\n");
     } else {

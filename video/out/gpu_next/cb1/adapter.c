@@ -356,7 +356,7 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
 #endif
     if (!rgb_ok || !resolve_ok || !out ||
 #if HAVE_CB1_D3D11_ADAPTER
-        out->target != tex ||
+        out->target != tex || out->container.hdr.max_luma != (float)p->peak_nits ||
 #else
         !out->resolved || out->final_target != tex ||
 #endif
@@ -378,6 +378,9 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
         .el_associated=associated, .fel_reconstructed=out->fel_reconstructed,
         .bl_w=w, .bl_h=h, .el_w=ew, .el_h=eh,
         .metadata_size=p->metadata_size,
+#if HAVE_CB1_D3D11_ADAPTER
+        .sdr_peak_nits=out->container.hdr.max_luma,
+#endif
     };
     s->prepared_target = tex;
     return MP_CB1_PREPARED;

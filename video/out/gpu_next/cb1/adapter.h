@@ -22,6 +22,8 @@ struct mp_cb1_render_receipt {
     bool el_associated, fel_reconstructed;
     int bl_w, bl_h, el_w, el_h;
     size_t metadata_size;
+    // Nominal Windows SDR mapping target from the resolved frame, not display nits.
+    float sdr_peak_nits;
 };
 const char *mp_cb1_result_reason(enum mp_cb1_result result);
 const char *mp_cb1_layer_name(enum mp_cb1_layer layer);
