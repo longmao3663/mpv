@@ -2,8 +2,41 @@
  * Single-frame, opaque original-DV, native swapchain adapter.
  * Included by video.c to retain ownership of the existing frame queue.
  */
+#if HAVE_CB1_D3D11_ADAPTER
+static DXGI_HDR_METADATA_HDR10 hdr210_pack_metadata(const struct pl_hdr_metadata *hdr);
+static void cb1_clear_hdr10(struct mppl_video *p) {
+    if (p->cb1_sent_hdr10 && p->ra_ctx && ra_is_d3d11(p->ra_ctx->ra)) {
+        ra_d3d11_ctx_set_hdr10_metadata(p->ra_ctx, NULL);
+        p->cb1_sent_hdr10=false;
+    }
+}
+// Confirm display, buffer and metadata independently of the requested target.
+static bool cb1_bind_hdr10(struct mppl_video *p, const struct pl_color_space *color)
+{
+    if (!p->ra_ctx || !ra_is_d3d11(p->ra_ctx->ra) ||
+        !ra_d3d11_ctx_can_request_hdr10(p->ra_ctx) ||
+        color->transfer!=PL_COLOR_TRC_PQ || color->primaries!=PL_COLOR_PRIM_BT_2020 ||
+        !(color->hdr.max_luma>=1 && color->hdr.max_luma<=10000) ||
+        !pl_primaries_valid(&color->hdr.prim)) return false;
+    IDXGISwapChain *sc=ra_d3d11_ctx_get_swapchain(p->ra_ctx);
+    DXGI_SWAP_CHAIN_DESC d;
+    bool actual=sc && SUCCEEDED(IDXGISwapChain_GetDesc(sc,&d)) &&
+        d.BufferDesc.Format==DXGI_FORMAT_R10G10B10A2_UNORM;
+    SAFE_RELEASE(sc);
+    if (!actual || !ra_d3d11_ctx_set_output_space(p->ra_ctx,DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020))
+        return false;
+    DXGI_HDR_METADATA_HDR10 meta=hdr210_pack_metadata(&color->hdr);
+    if (!meta.MaxMasteringLuminance || ra_d3d11_ctx_set_hdr10_metadata(p->ra_ctx,&meta)!=S_OK)
+        return false;
+    p->cb1_sent_hdr10=true;
+    return true;
+}
+#endif
 static bool cb1_reject(struct mppl_video *p, const char *reason)
 {
+#if HAVE_CB1_D3D11_ADAPTER
+    cb1_clear_hdr10(p);
+#endif
     // An explicit error frame cannot advertise an earlier committed image.
     p->cb1_cached = false;
     if (p->cb1_error != reason)
@@ -14,6 +47,9 @@ static bool cb1_reject(struct mppl_video *p, const char *reason)
 
 static void cb1_route_reset(struct mppl_video *p)
 {
+#if HAVE_CB1_D3D11_ADAPTER
+    cb1_clear_hdr10(p);
+#endif
     if (p->cb1)
         mp_cb1_reset(p->cb1);
     p->cb1_cached = false;
@@ -83,7 +119,7 @@ static void cb1_route_submitted(struct mppl_video *p, bool accepted, bool retry)
                       " layer=%s el-associated=%d fel-reconstructed=%d"
                       " BL=%dx%d EL=%dx%d metadata-bytes=%zu"
 #if HAVE_CB1_D3D11_ADAPTER
-                      " sdr-peak-nits=%.9g"
+                      " %s=%.9g%s"
 #endif
                       "\n",
                    p->cb1_mode == MP_CB1_HDR10 ? "HDR10" : "SDR",
@@ -91,7 +127,9 @@ static void cb1_route_submitted(struct mppl_video *p, bool accepted, bool retry)
                    mp_cb1_layer_name(r->layer), r->el_associated, r->fel_reconstructed,
                    r->bl_w, r->bl_h, r->el_w, r->el_h, r->metadata_size
 #if HAVE_CB1_D3D11_ADAPTER
-                   , (double)r->sdr_peak_nits
+                   , p->cb1_mode==MP_CB1_HDR10?"hdr-peak-nits":"sdr-peak-nits",
+                     (double)r->sdr_peak_nits,
+                     p->cb1_mode==MP_CB1_HDR10?" transfer=pq primaries=bt.2020 bits=10 format=rgb10a2 metadata=accepted present=S_OK":""
 #endif
                    );
     } else if (retry) {
@@ -120,6 +158,10 @@ static pl_fmt cb1_cache_format(pl_gpu gpu, pl_fmt surface)
     if (surface->opaque || surface->num_planes || surface->num_components != 4 ||
         surface->texel_size != 4 || (surface->caps & need) != need)
         return NULL;
+    if (!strcmp(surface->name,"rgb10a2") &&
+        surface->component_depth[0]==10 && surface->component_depth[1]==10 &&
+        surface->component_depth[2]==10 && surface->component_depth[3]==2)
+        return surface;
     for (int c=0;c<4;c++)
         if (surface->component_depth[c] != 8 || surface->host_bits[c] != 8)
             return NULL;
@@ -278,7 +320,13 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
         return cb1_reject(p, "full-raster, blit-capable actual swapchain target required");
     actual.crop = (pl_rect2df){0, 0, output->params.w, output->params.h};
     if (p->cb1_mode == MP_CB1_HDR10) {
-        if (target_unknown || display->transfer != PL_COLOR_TRC_PQ ||
+        if (
+#if HAVE_CB1_D3D11_ADAPTER
+            !ra_d3d11_ctx_can_request_hdr10(p->ra_ctx) ||
+            actual.repr.bits.color_depth!=10 || actual.repr.levels!=PL_COLOR_LEVELS_FULL ||
+#else
+            target_unknown || display->transfer != PL_COLOR_TRC_PQ ||
+#endif
             actual.color.transfer != PL_COLOR_TRC_PQ ||
             actual.color.primaries != PL_COLOR_PRIM_BT_2020)
             return cb1_reject(p, "HDR10 not negotiated on this native display");
@@ -303,6 +351,10 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
             !pl_color_space_equal(&p->cb1_surface_color, &actual.color) ||
             !pl_color_repr_equal(&p->cb1_surface_repr, &actual.repr))
             return cb1_reject(p, "paused redraw geometry/signal changed; resume or seek to reconfigure");
+#if HAVE_CB1_D3D11_ADAPTER
+        if (p->cb1_mode==MP_CB1_HDR10 && !cb1_bind_hdr10(p,&p->cb1_receipt.color))
+            return cb1_reject(p,"HDR10 redraw signal rejected by DXGI");
+#endif
         if (!cb1_blit_to_output(p, p->cb1_cache, output))
             return cb1_reject(p, "exact framebuffer copy failed during encoded redraw");
         *target_params = p->cb1_receipt;
@@ -347,7 +399,11 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
     struct pl_color_space receipt;
     if (!mp_cb1_prepared_signal(p->cb1, &receipt, &p->cb1_render_receipt) ||
         (p->cb1_mode == MP_CB1_HDR10 &&
+#if HAVE_CB1_D3D11_ADAPTER
+         !cb1_bind_hdr10(p,&receipt))) {
+#else
          !pl_hdr_metadata_equal(&receipt.hdr, &actual.color.hdr))) {
+#endif
         // No surface recreation or transfer change after resolution. Until
         // backend metadata binding is implemented, reject a mismatched receipt.
         mp_cb1_presented(p->cb1, p->cb1_ticket, p->cb1_cache, false);

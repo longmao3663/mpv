@@ -151,3 +151,5 @@ and seek to 0.083333 s produced a unique match among two mapped neighbors,
 then epoch 2 submission with unchanged correct MEL/FEL reconstruction
 classification. New-epoch nonconstant screenshots differ from pre-seek
 screenshots; repeated paused captures of each epoch remain byte-identical.
+
+Windows source-reference HDR10: cb1-reference=hdr10 requires a real HDR-active D3D11 display, rgb10_a2 and the actual RGB_FULL_G2084_NONE_P2020 swapchain. The resolved mastering metadata must be accepted through DXGI and Present return S_OK before a receipt is issued. This is not TV-led, LLDV, Expert, a display peak measurement, or evidence of a TV OSD. The immutable option-info/cb1-d3d11-hdr10-contract/default-value is 1 on these builds; the public libmpv API version does not change.

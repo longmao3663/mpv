@@ -175,6 +175,9 @@ struct mppl_video {
     struct vo *hdr210_vo;
 #if HAVE_CB1_ADAPTER
     struct mp_cb1 *cb1;
+#if HAVE_CB1_D3D11_ADAPTER
+    bool cb1_sent_hdr10;
+#endif
     int cb1_mode, cb1_panel, cb1_gamut;
     float cb1_peak, cb1_black;
     bool cb1_assume_gamma22;
@@ -306,7 +309,7 @@ struct gl_next_opts {
     int hdr210_bits, hdr210_levels, hdr210_gamma_curve;
     int hdr210_signal;
 #if HAVE_CB1_ADAPTER
-    int cb1_reference, cb1_panel, cb1_gamut;
+    int cb1_reference, cb1_panel, cb1_gamut, cb1_hdr10_contract;
     float cb1_peak, cb1_black;
     bool cb1_assume_gamma22;
 #endif
@@ -402,6 +405,9 @@ const struct m_sub_options gl_next_conf = {
 #if HAVE_CB1_ADAPTER
         {"cb1-reference", OPT_CHOICE(cb1_reference, {"off", MP_CB1_OFF},
                                      {"sdr", MP_CB1_SDR}, {"hdr10", MP_CB1_HDR10})},
+#if HAVE_CB1_D3D11_ADAPTER
+        {"cb1-d3d11-hdr10-contract", OPT_INT(cb1_hdr10_contract), M_RANGE(1, 1)},
+#endif
         {"cb1-peak", OPT_FLOAT(cb1_peak), M_RANGE(0, 10000)},
         {"cb1-black", OPT_FLOAT(cb1_black), M_RANGE(0, 1)},
         {"cb1-panel", OPT_CHOICE(cb1_panel, {"unset", MP_CB1_PANEL_UNSET},
@@ -422,6 +428,9 @@ const struct m_sub_options gl_next_conf = {
         .inter_preserve = true,
 #if PL_API_VER >= 418
         .frame_interp_params = { PL_FRAME_INTERP_DEFAULTS },
+#endif
+#if HAVE_CB1_D3D11_ADAPTER
+        .cb1_hdr10_contract = 1,
 #endif
         .image_subs_hdr_peak = 1000,
         .target_hint = -1,
@@ -1922,12 +1931,21 @@ enum mppl_video_hint mppl_video_get_target_hint(struct mppl_video *p, struct vo_
         // acquired the native context. Hint only on the matched runtime.
         if (!p->hdr210_vo || !mp_cb1_runtime_supported(p->gpu) ||
             (cb1_opts->cb1_reference == MP_CB1_HDR10 &&
+#if HAVE_CB1_D3D11_ADAPTER
+             !ra_d3d11_ctx_can_request_hdr10(p->ra_ctx)))
+#else
              p->display_csp.transfer != PL_COLOR_TRC_PQ))
+#endif
             return MPPL_VIDEO_HINT_NONE;
         *out_hint = cb1_opts->cb1_reference == MP_CB1_HDR10 ? pl_color_space_hdr10 :
                                                              pl_color_space_srgb;
         if (cb1_opts->cb1_reference == MP_CB1_SDR)
             out_hint->transfer = PL_COLOR_TRC_GAMMA22;
+#if HAVE_CB1_D3D11_ADAPTER
+        // The per-picture static signal arrives after original RPU validation.
+        if (cb1_opts->cb1_reference == MP_CB1_HDR10)
+            return MPPL_VIDEO_HINT_SET;
+#endif
         out_hint->hdr = (struct pl_hdr_metadata){.max_luma = cb1_opts->cb1_peak,
                                                .min_luma = cb1_opts->cb1_black};
         return MPPL_VIDEO_HINT_SET;

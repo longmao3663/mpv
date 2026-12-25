@@ -105,7 +105,8 @@ struct mp_cb1 *mp_cb1_create(pl_gpu gpu, enum mp_cb1_output output)
     // Compiled default-off. CB1's default Core build links GLES directly;
     // native GL/Vulkan forwarding or separately created contexts are not admitted.
 #if HAVE_CB1_D3D11_ADAPTER
-    if (output != MP_CB1_SDR || !mp_cb1_runtime_supported(gpu))
+    if ((output != MP_CB1_SDR && output != MP_CB1_HDR10) ||
+        dvbridge_d3d11_reference_hdr10_contract()!=1 || !mp_cb1_runtime_supported(gpu))
         return NULL;
 #else
     if (output != MP_CB1_SDR && output != MP_CB1_HDR10)
@@ -183,7 +184,7 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
 {
     if (!s || s->failed || !p || !ticket || s->prepared_target ||
 #if HAVE_CB1_D3D11_ADAPTER
-        p->output != MP_CB1_SDR || !mp_cb1_runtime_supported(s->gpu))
+        (p->output != MP_CB1_SDR && p->output != MP_CB1_HDR10) || !mp_cb1_runtime_supported(s->gpu))
 #else
         eglGetCurrentContext() != s->context)
 #endif
@@ -264,6 +265,10 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
             p->target->color.primaries != PL_COLOR_PRIM_BT_2020 ||
             p->target->color.transfer != PL_COLOR_TRC_PQ)
             return MP_CB1_TARGET_REJECTED;
+#if HAVE_CB1_D3D11_ADAPTER
+        if (p->bits!=10 || p->limited) return MP_CB1_TARGET_REJECTED;
+        policy.mode = DVBRIDGE_MODE_STANDARD; // source-referenced HDR10, not Expert
+#else
         policy.mode = DVBRIDGE_MODE_HDR10_EXPERT;
         if (p->panel != MP_CB1_PANEL_OLED && p->panel != MP_CB1_PANEL_LCD)
             return MP_CB1_POLICY_REJECTED;
@@ -278,6 +283,7 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
         policy.expert_black_nits = p->black_nits;
         policy.expert_output_bits = p->bits;
         policy.expert_output_limited = p->limited;
+#endif
         break;
     case MP_CB1_SDR:
         // Restricted explicit 2.2 power-law output. Never relabel sRGB.
@@ -295,7 +301,7 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
     }
     if (dvbridge_policy_validate(&policy) != DVBRIDGE_POLICY_VALID ||
 #if HAVE_CB1_D3D11_ADAPTER
-        policy.mode != DVBRIDGE_MODE_SDR)
+        (policy.mode != DVBRIDGE_MODE_SDR && policy.mode != DVBRIDGE_MODE_STANDARD))
 #else
         !dvbridge_renderer_supports_mode(s->renderer, policy.mode))
 #endif
@@ -356,7 +362,7 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
 #endif
     if (!rgb_ok || !resolve_ok || !out ||
 #if HAVE_CB1_D3D11_ADAPTER
-        out->target != tex || out->container.hdr.max_luma != (float)p->peak_nits ||
+        out->target != tex || (p->output == MP_CB1_SDR && out->container.hdr.max_luma != (float)p->peak_nits) ||
 #else
         !out->resolved || out->final_target != tex ||
 #endif
