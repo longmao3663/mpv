@@ -127,6 +127,10 @@ dovi_pair_identity = executable('dovi-pair-identity', 'dovi_pair_identity.c',
                                include_directories: incdir, dependencies: libm)
 test('dovi-pair-identity', dovi_pair_identity)
 
+cb1_placement = executable('cb1-placement', 'cb1_placement.c',
+                           include_directories: incdir, dependencies: libm)
+test('cb1-placement', cb1_placement)
+
 language = executable('language', files('language.c'), include_directories: incdir, link_with: test_utils)
 test('language', language)
 

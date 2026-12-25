@@ -3,6 +3,7 @@
  * Included by video.c to retain ownership of the existing frame queue.
  */
 #if HAVE_CB1_D3D11_ADAPTER
+#include "placement.h"
 static DXGI_HDR_METADATA_HDR10 hdr210_pack_metadata(const struct pl_hdr_metadata *hdr);
 static void cb1_clear_hdr10(struct mppl_video *p) {
     if (p->cb1_sent_hdr10 && p->ra_ctx && ra_is_d3d11(p->ra_ctx->ra)) {
@@ -75,12 +76,18 @@ static void cb1_route_update(struct mppl_video *p)
     if (p->cb1_mode == opts->cb1_reference &&
         p->cb1_peak == opts->cb1_peak && p->cb1_black == opts->cb1_black &&
         p->cb1_panel == opts->cb1_panel && p->cb1_gamut == opts->cb1_gamut &&
+#if HAVE_CB1_D3D11_ADAPTER
+        p->cb1_active_area == opts->cb1_active_area &&
+#endif
         p->cb1_assume_gamma22 == opts->cb1_assume_gamma22)
         return;
     cb1_route_destroy(p);
     p->cb1_mode = opts->cb1_reference;
     p->cb1_peak = opts->cb1_peak;
     p->cb1_black = opts->cb1_black;
+#if HAVE_CB1_D3D11_ADAPTER
+    p->cb1_active_area = opts->cb1_active_area;
+#endif
     p->cb1_panel = opts->cb1_panel;
     p->cb1_gamut = opts->cb1_gamut;
     p->cb1_assume_gamma22 = opts->cb1_assume_gamma22;
@@ -119,7 +126,8 @@ static void cb1_route_submitted(struct mppl_video *p, bool accepted, bool retry)
                       " layer=%s el-associated=%d fel-reconstructed=%d"
                       " BL=%dx%d EL=%dx%d metadata-bytes=%zu"
 #if HAVE_CB1_D3D11_ADAPTER
-                      " %s=%.9g%s"
+                      " %s=%.9g%s active-area=%s l5-present=%d l5-applied=%d"
+                      " l5-margins=%u,%u,%u,%u video-rect=%d,%d,%d,%d surface=%dx%d"
 #endif
                       "\n",
                    p->cb1_mode == MP_CB1_HDR10 ? "HDR10" : "SDR",
@@ -129,7 +137,12 @@ static void cb1_route_submitted(struct mppl_video *p, bool accepted, bool retry)
 #if HAVE_CB1_D3D11_ADAPTER
                    , p->cb1_mode==MP_CB1_HDR10?"hdr-peak-nits":"sdr-peak-nits",
                      (double)r->sdr_peak_nits,
-                     p->cb1_mode==MP_CB1_HDR10?" transfer=pq primaries=bt.2020 bits=10 format=rgb10a2 metadata=accepted present=S_OK":""
+                     p->cb1_mode==MP_CB1_HDR10?" transfer=pq primaries=bt.2020 bits=10 format=rgb10a2 metadata=accepted present=S_OK":"",
+                     p->cb1_active_area ? "off" : "l5", r->l5_present, r->l5_applied,
+                     r->l5_margins[0], r->l5_margins[1], r->l5_margins[2], r->l5_margins[3],
+                     p->cb1_cached_dst.x0, p->cb1_cached_dst.y0,
+                     p->cb1_cached_dst.x1, p->cb1_cached_dst.y1,
+                     p->cb1_receipt.w, p->cb1_receipt.h
 #endif
                    );
     } else if (retry) {
@@ -315,9 +328,27 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
     pl_frame_from_swapchain(&actual, swframe);
     const pl_tex output = swframe->fbo;
     if (!output || !output->params.blit_src || !output->params.blit_dst ||
-        !output->params.format || p->dst.x0 != 0 || p->dst.y0 != 0 ||
+        !output->params.format)
+        return cb1_reject(p, "blit-capable actual swapchain target required");
+#if HAVE_CB1_D3D11_ADAPTER
+    // aspect.c has already fitted the displayed source (including SAR) into
+    // physical swapchain pixels. Keep BL/EL at their native sampling grids.
+    // This reference path does not implement cropping, rotation, or stretch.
+    int dw, dh;
+    mp_image_params_get_dsize(&mpi->params, &dw, &dh);
+    double par = p->osd_res.display_par;
+    int vw = mp_rect_w(p->dst), vh = mp_rect_h(p->dst);
+    const struct mp_rect full = {0, 0, mpi->w, mpi->h};
+    if (!mp_cb1_fitted_extent(vw, vh, dw, dh, par) ||
+        mpi->params.rotate || !mp_rect_equals(&p->src, &full) ||
+        p->dst.x0 < 0 || p->dst.y0 < 0 || p->dst.x1 > output->params.w ||
+        p->dst.y1 > output->params.h)
+        return cb1_reject(p, "uncropped, aspect-preserving D3D11 placement required");
+#else
+    if (p->dst.x0 || p->dst.y0 ||
         p->dst.x1 != output->params.w || p->dst.y1 != output->params.h)
-        return cb1_reject(p, "full-raster, blit-capable actual swapchain target required");
+        return cb1_reject(p, "full-raster target required on this adapter");
+#endif
     actual.crop = (pl_rect2df){0, 0, output->params.w, output->params.h};
     if (p->cb1_mode == MP_CB1_HDR10) {
         if (
@@ -347,6 +378,9 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
         if (!p->cb1_cache || p->cb1_cache->params.w != output->params.w ||
             p->cb1_cache->params.h != output->params.h ||
             p->cb1_cache->params.format != cache_fmt ||
+#if HAVE_CB1_D3D11_ADAPTER
+            !mp_rect_equals(&p->cb1_cached_dst, &p->dst) ||
+#endif
             p->cb1_flip != actual.planes[0].flipped ||
             !pl_color_space_equal(&p->cb1_surface_color, &actual.color) ||
             !pl_color_repr_equal(&p->cb1_surface_repr, &actual.repr))
@@ -388,6 +422,10 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
         .source_encoded=true, .el_matched=paired,
         .output=p->cb1_mode, .bits=actual.repr.bits.color_depth,
         .limited=actual.repr.levels == PL_COLOR_LEVELS_LIMITED,
+#if HAVE_CB1_D3D11_ADAPTER
+        .dst_x=p->dst.x0, .dst_y=p->dst.y0, .dst_w=vw, .dst_h=vh,
+        .ignore_l5=!!p->cb1_active_area,
+#endif
         .peak_nits=p->cb1_peak, .black_nits=p->cb1_black,
         .panel=p->cb1_panel, .gamut=p->cb1_gamut, .revision=p->cb1_revision,
     };
@@ -418,6 +456,9 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
     p->cb1_pending_target = p->cb1_cache;
     p->cb1_pending = true;
     p->cb1_picture_id = frame->frame_id;
+#if HAVE_CB1_D3D11_ADAPTER
+    p->cb1_cached_dst = p->dst;
+#endif
     p->cb1_flip = actual.planes[0].flipped;
     p->cb1_surface_color = actual.color;
     p->cb1_surface_repr = actual.repr;
@@ -461,29 +502,50 @@ static void cb1_route_screenshot(struct mppl_video *p, struct voctrl_screenshot 
         return;
     }
 #if HAVE_CB1_D3D11_ADAPTER
-    if (hdr || bits!=8 || fmt->num_components!=4 || fmt->texel_size!=4 ||
-        !tex->params.host_readable || w<=0 || h<=0 || (size_t)w>SIZE_MAX/4/(size_t)h)
+    if (fmt->num_components != 4 || fmt->texel_size != 4 ||
+        !tex->params.host_readable || w <= 0 || h <= 0 ||
+        (size_t)w > SIZE_MAX / 4 / (size_t)h)
         return;
-    for(int c=0;c<4;c++)if(fmt->host_bits[c]!=8)return;
-    struct mp_image *image=mp_image_alloc(IMGFMT_RGB0,w,h);
-    if(!image)return;
-    if(!pl_tex_download(p->gpu,pl_tex_transfer_params(.tex=tex,
-             .ptr=image->planes[0],.row_pitch=image->stride[0]))){
-        talloc_free(image);return;
+    // A D3D11 rgb10a2 cache is DXGI R10G10B10A2_UNORM, one LE word
+    // per pixel. Read the exact committed codes, not a new render.
+    if (hdr && (strcmp(fmt->name, "rgb10a2") || fmt->component_depth[3] != 2))
+        return;
+    if (!hdr)
+        for (int c = 0; c < 4; c++) {
+            if (fmt->host_bits[c] != 8 || fmt->sample_order[c] < 0 ||
+                fmt->sample_order[c] > 3)
+                return;
+        }
+    struct mp_image *image = mp_image_alloc(hdr ? IMGFMT_RGBA64 : IMGFMT_RGB0, w, h);
+    if (!image)
+        return;
+    uint32_t *packed = hdr ? talloc_array(NULL, uint32_t, (size_t)w*h) : NULL;
+    if ((hdr && !packed) || !pl_tex_download(p->gpu, pl_tex_transfer_params(.tex=tex,
+            .ptr=hdr ? (void *)packed : image->planes[0],
+            .row_pitch=hdr ? (size_t)w*4 : (size_t)image->stride[0]))) {
+        talloc_free(packed);
+        talloc_free(image);
+        return;
     }
-    for(int y=0;y<h;y++){
-        uint8_t *row=image->planes[0]+y*image->stride[0];
-        for(int x=0;x<w;x++){
-            uint8_t host[4],rgb[4]={0,0,0,255};
-            memcpy(host,row+4*x,4);
-            for(int c=0;c<4;c++){
-                int index=fmt->sample_order[c];
-                if(index<0 || index>3){talloc_free(image);return;}
-                rgb[index]=host[c];
+    for (int y = 0; y < h; y++) {
+        uint8_t *row = image->planes[0] + y * image->stride[0];
+        for (int x = 0; x < w; x++) {
+            if (hdr) {
+                uint32_t v = packed[(size_t)y*w+x];
+                uint16_t *px = (uint16_t *)row + 4*x;
+                for (int c = 0; c < 3; c++)
+                    px[c] = (((v >> (10*c)) & 1023u) * 65535u + 511u) / 1023u;
+                px[3] = 65535;
+            } else {
+                uint8_t host[4], rgb[4] = {0, 0, 0, 255};
+                memcpy(host, row+4*x, 4);
+                for (int c = 0; c < 4; c++)
+                    rgb[fmt->sample_order[c]] = host[c];
+                memcpy(row+4*x, rgb, 4);
             }
-            memcpy(row+4*x,rgb,4);
         }
     }
+    talloc_free(packed);
 #else
     GLuint fbo = 0;
     pl_opengl_unwrap(p->gpu, tex, NULL, NULL, &fbo);

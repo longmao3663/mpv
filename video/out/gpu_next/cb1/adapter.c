@@ -106,7 +106,8 @@ struct mp_cb1 *mp_cb1_create(pl_gpu gpu, enum mp_cb1_output output)
     // native GL/Vulkan forwarding or separately created contexts are not admitted.
 #if HAVE_CB1_D3D11_ADAPTER
     if ((output != MP_CB1_SDR && output != MP_CB1_HDR10) ||
-        dvbridge_d3d11_reference_hdr10_contract()!=1 || !mp_cb1_runtime_supported(gpu))
+        dvbridge_d3d11_reference_hdr10_contract()!=1 ||
+        dvbridge_d3d11_active_area_contract()!=1 || !mp_cb1_runtime_supported(gpu))
         return NULL;
 #else
     if (output != MP_CB1_SDR && output != MP_CB1_HDR10)
@@ -194,7 +195,12 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
     if (!p->source_encoded || p->native_osd_or_lut ||
         !full_source(p->source, &w, &h) ||
         !full_source(p->target, &tw, &th) || p->target->num_planes != 1 ||
+#if HAVE_CB1_D3D11_ADAPTER
+        p->dst_x < 0 || p->dst_y < 0 || p->dst_w <= 0 || p->dst_h <= 0 ||
+        p->dst_w > tw - p->dst_x || p->dst_h > th - p->dst_y ||
+#else
         (int64_t)w * th != (int64_t)h * tw ||
+#endif
         p->source->repr.sys != PL_COLOR_SYSTEM_DOLBYVISION ||
         p->source->color.transfer != PL_COLOR_TRC_PQ ||
         !p->source->repr.dovi ||
@@ -324,7 +330,13 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
         return MP_CB1_HOST_REJECTED;
     s->identity = (struct dvbridge_identity){ticket->epoch, ticket->sequence, p->revision};
     struct dvbridge_geometry geometry = {
-        .source_width=w, .source_height=h, .width=tw, .height=th,
+        .source_width=w, .source_height=h,
+#if HAVE_CB1_D3D11_ADAPTER
+        .x=p->dst_x, .y=p->dst_y, .width=p->dst_w, .height=p->dst_h,
+        .ignore_l5=p->ignore_l5,
+#else
+        .width=tw, .height=th,
+#endif
         .target_width=tw, .target_height=th,
     };
     const double el_pts = fel ? p->el_pts : p->pts;
@@ -362,7 +374,14 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
 #endif
     if (!rgb_ok || !resolve_ok || !out ||
 #if HAVE_CB1_D3D11_ADAPTER
-        out->target != tex || (p->output == MP_CB1_SDR && out->container.hdr.max_luma != (float)p->peak_nits) ||
+        out->target != tex || out->surface[0] != tw || out->surface[1] != th ||
+        out->video_rect[0] != p->dst_x || out->video_rect[1] != p->dst_y ||
+        out->video_rect[2] != p->dst_x + p->dst_w ||
+        out->video_rect[3] != p->dst_y + p->dst_h ||
+        (out->l5_applied && (!out->l5_present || p->ignore_l5)) ||
+        (!out->l5_present && (out->l5_margins[0] || out->l5_margins[1] ||
+                              out->l5_margins[2] || out->l5_margins[3])) ||
+        (p->output == MP_CB1_SDR && out->container.hdr.max_luma != (float)p->peak_nits) ||
 #else
         !out->resolved || out->final_target != tex ||
 #endif
@@ -386,6 +405,9 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
         .metadata_size=p->metadata_size,
 #if HAVE_CB1_D3D11_ADAPTER
         .sdr_peak_nits=out->container.hdr.max_luma,
+        .l5_present=out->l5_present, .l5_applied=out->l5_applied,
+        .l5_margins={out->l5_margins[0], out->l5_margins[1],
+                     out->l5_margins[2], out->l5_margins[3]},
 #endif
     };
     s->prepared_target = tex;

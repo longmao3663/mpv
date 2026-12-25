@@ -24,6 +24,8 @@ struct mp_cb1_render_receipt {
     size_t metadata_size;
     // Nominal Windows SDR mapping target from the resolved frame, not display nits.
     float sdr_peak_nits;
+    bool l5_present, l5_applied;
+    unsigned l5_margins[4]; // source raster pixels in left, right, top, bottom order
 };
 const char *mp_cb1_result_reason(enum mp_cb1_result result);
 const char *mp_cb1_layer_name(enum mp_cb1_layer layer);
@@ -34,6 +36,8 @@ struct mp_cb1_picture {
     size_t metadata_size;
     double pts, el_pts;
     bool source_encoded, el_matched; // verified by decoder/host, not container declaration
+    int dst_x, dst_y, dst_w, dst_h; // physical output rectangle, not decoded crop
+    bool ignore_l5;
     bool native_osd_or_lut; // any active overlay/processing unsupported in first stage
     enum mp_cb1_output output;
     unsigned bits;

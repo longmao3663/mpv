@@ -177,6 +177,8 @@ struct mppl_video {
     struct mp_cb1 *cb1;
 #if HAVE_CB1_D3D11_ADAPTER
     bool cb1_sent_hdr10;
+    int cb1_active_area;
+    struct mp_rect cb1_cached_dst;
 #endif
     int cb1_mode, cb1_panel, cb1_gamut;
     float cb1_peak, cb1_black;
@@ -310,6 +312,7 @@ struct gl_next_opts {
     int hdr210_signal;
 #if HAVE_CB1_ADAPTER
     int cb1_reference, cb1_panel, cb1_gamut, cb1_hdr10_contract;
+    int cb1_active_area, cb1_area_contract;
     float cb1_peak, cb1_black;
     bool cb1_assume_gamma22;
 #endif
@@ -407,6 +410,8 @@ const struct m_sub_options gl_next_conf = {
                                      {"sdr", MP_CB1_SDR}, {"hdr10", MP_CB1_HDR10})},
 #if HAVE_CB1_D3D11_ADAPTER
         {"cb1-d3d11-hdr10-contract", OPT_INT(cb1_hdr10_contract), M_RANGE(1, 1)},
+        {"cb1-d3d11-active-area-contract", OPT_INT(cb1_area_contract), M_RANGE(1, 1)},
+        {"cb1-active-area", OPT_CHOICE(cb1_active_area, {"l5", 0}, {"off", 1})},
 #endif
         {"cb1-peak", OPT_FLOAT(cb1_peak), M_RANGE(0, 10000)},
         {"cb1-black", OPT_FLOAT(cb1_black), M_RANGE(0, 1)},
@@ -431,6 +436,7 @@ const struct m_sub_options gl_next_conf = {
 #endif
 #if HAVE_CB1_D3D11_ADAPTER
         .cb1_hdr10_contract = 1,
+        .cb1_area_contract = 1,
 #endif
         .image_subs_hdr_peak = 1000,
         .target_hint = -1,
