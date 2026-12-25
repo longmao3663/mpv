@@ -118,17 +118,27 @@ static void flip_page(struct vo *vo)
 {
     struct priv *p = vo->priv;
 
-    if (p->frame_pending) {
-        bool accepted = pl_swapchain_submit_frame(p->sw);
-        mppl_video_cb1_frame_submitted(p->renderer, accepted);
-        if (!accepted)
-            MP_ERR(vo, "Failed presenting frame!\n");
+    bool checked_present = p->ra_ctx->swapchain->fns->present_frame != NULL;
+    bool pending = p->frame_pending;
+    bool submitted = false;
+    if (pending) {
+        submitted = pl_swapchain_submit_frame(p->sw);
+        // Other backends keep their existing submission contract.
+        if (!checked_present)
+            mppl_video_cb1_frame_submitted(p->renderer, submitted, false);
+        if (!submitted)
+            MP_ERR(vo, "Failed submitting frame!\n");
         else
             mppl_video_hdr210_frame_submitted(p->renderer);
         p->frame_pending = false;
     }
 
-    gpu_ctx_swap_buffers(p->context);
+    enum ra_present_result outcome = gpu_ctx_swap_buffers(p->context);
+    if (pending && checked_present) {
+        mppl_video_cb1_frame_submitted(p->renderer,
+                                       submitted && outcome == RA_PRESENT_ACCEPTED,
+                                       submitted && outcome == RA_PRESENT_SKIPPED);
+    }
 }
 
 static void get_vsync(struct vo *vo, struct vo_vsync_info *info)

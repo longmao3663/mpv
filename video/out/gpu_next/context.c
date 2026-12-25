@@ -252,17 +252,20 @@ bool gpu_ctx_resize(struct gpu_ctx *ctx, int w, int h)
     return pl_swapchain_resize(ctx->swapchain, &w, &h);
 }
 
-void gpu_ctx_swap_buffers(struct gpu_ctx *ctx)
+enum ra_present_result gpu_ctx_swap_buffers(struct gpu_ctx *ctx)
 {
 #if HAVE_GL && defined(PL_HAVE_OPENGL)
     if (ra_is_gl(ctx->ra_ctx->ra)) {
         pl_swapchain_swap_buffers(ctx->swapchain);
-        return;
+        return RA_PRESENT_ACCEPTED;
     }
 #endif
 
     struct ra_swapchain *sw = ctx->ra_ctx->swapchain;
+    if (sw->fns->present_frame)
+        return sw->fns->present_frame(sw);
     sw->fns->swap_buffers(sw);
+    return RA_PRESENT_ACCEPTED;
 }
 
 void gpu_ctx_destroy(struct gpu_ctx **ctxp)

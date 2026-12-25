@@ -71,7 +71,7 @@ static AVBufferRef *cb1_original_metadata(struct mp_image *img)
     return NULL;
 }
 
-static void cb1_route_submitted(struct mppl_video *p, bool accepted)
+static void cb1_route_submitted(struct mppl_video *p, bool accepted, bool retry)
 {
     if (!p->cb1_pending)
         return;
@@ -86,8 +86,10 @@ static void cb1_route_submitted(struct mppl_video *p, bool accepted)
                    p->cb1_ticket.epoch, p->cb1_ticket.sequence,
                    mp_cb1_layer_name(r->layer), r->el_associated, r->fel_reconstructed,
                    r->bl_w, r->bl_h, r->el_w, r->el_h, r->metadata_size);
+    } else if (retry) {
+        MP_VERBOSE(p, "CB1 Reference presentation deferred by swapchain\n");
     } else {
-        cb1_reject(p, "resolved candidate was not accepted by swapchain/commit");
+        cb1_reject(p, "resolved candidate was not accepted by swapchain/present/commit");
     }
     p->cb1_pending = false;
     p->cb1_pending_target = NULL;

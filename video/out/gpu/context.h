@@ -111,6 +111,12 @@ struct ra_fbo {
     struct pl_color_space color_space;
 };
 
+enum ra_present_result {
+    RA_PRESENT_ACCEPTED,
+    RA_PRESENT_SKIPPED,
+    RA_PRESENT_FAILED,
+};
+
 struct ra_swapchain_fns {
     // Gets the current framebuffer depth in bits (0 if unknown). Optional.
     int (*color_depth)(struct ra_swapchain *sw);
@@ -140,6 +146,10 @@ struct ra_swapchain_fns {
     // Performs a buffer swap. This blocks for as long as necessary to meet
     // params.swapchain_depth, or until the next vblank (for vsynced contexts)
     void (*swap_buffers)(struct ra_swapchain *sw);
+
+    // Optional checked alternative to swap_buffers. A successful submission
+    // is not a proof of monitor scanout. Call exactly one of these callbacks.
+    enum ra_present_result (*present_frame)(struct ra_swapchain *sw);
 
     // See vo. Usually called after swap_buffers().
     void (*get_vsync)(struct ra_swapchain *sw, struct vo_vsync_info *info);

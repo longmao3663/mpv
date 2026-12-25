@@ -372,7 +372,7 @@ fail:
     return false;
 }
 
-static void d3d11_swap_buffers(struct ra_swapchain *sw)
+static enum ra_present_result d3d11_present_frame(struct ra_swapchain *sw)
 {
     struct priv *p = sw->priv;
 
@@ -385,7 +385,7 @@ static void d3d11_swap_buffers(struct ra_swapchain *sw)
         MP_INFO(sw->ctx, "DXGI backbuffer present frame=%u status=0x%08lx\n",
                 p->backbuffer_frames, (unsigned long)hr);
     if (hr == S_OK)
-        return;
+        return RA_PRESENT_ACCEPTED;
 
     // DXGI leaves exclusive fullscreen by itself during Present(), e.g. when the
     // window loses the focus, and returns a status then. The buffers must be
@@ -398,6 +398,17 @@ static void d3d11_swap_buffers(struct ra_swapchain *sw)
         p->fullscreen_state = fullscreen;
         resize(sw->ctx);
     }
+    if (FAILED(hr)) {
+        MP_VERBOSE(sw->ctx, "DXGI Present failed: %s\n", mp_HRESULT_to_str(hr));
+        return RA_PRESENT_FAILED;
+    }
+    // Occlusion/mode changes are not fatal, but cannot confirm this frame.
+    return RA_PRESENT_SKIPPED;
+}
+
+static void d3d11_swap_buffers(struct ra_swapchain *sw)
+{
+    d3d11_present_frame(sw);
 }
 
 static void d3d11_get_vsync(struct ra_swapchain *sw, struct vo_vsync_info *info)
@@ -641,6 +652,7 @@ static const struct ra_swapchain_fns d3d11_swapchain = {
     .start_frame  = d3d11_start_frame,
     .submit_frame = d3d11_submit_frame,
     .swap_buffers = d3d11_swap_buffers,
+    .present_frame = d3d11_present_frame,
     .get_vsync    = d3d11_get_vsync,
 };
 

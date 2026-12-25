@@ -3623,10 +3623,11 @@ void mppl_video_hdr210_set_owner(struct mppl_video *p, struct vo *vo)
     p->hdr210_vo = vo;
 }
 
-void mppl_video_cb1_frame_submitted(struct mppl_video *p, bool accepted)
+void mppl_video_cb1_frame_submitted(struct mppl_video *p, bool accepted,
+                                    bool retry)
 {
 #if HAVE_CB1_ADAPTER
-    cb1_route_submitted(p, accepted);
+    cb1_route_submitted(p, accepted, retry);
 #endif
 }
 

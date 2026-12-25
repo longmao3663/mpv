@@ -89,5 +89,6 @@ bool mppl_video_screenshot_exact(struct mppl_video *p);
 // Library rendering contexts do not expose the native HDR210 swapchain.
 void mppl_video_hdr210_set_owner(struct mppl_video *p, struct vo *vo);
 void mppl_video_hdr210_frame_submitted(struct mppl_video *p);
-void mppl_video_cb1_frame_submitted(struct mppl_video *p, bool accepted);
+void mppl_video_cb1_frame_submitted(struct mppl_video *p, bool accepted,
+                                    bool retry);
 int mppl_video_hdr210_control(struct mppl_video *p, uint32_t request, void *data);
