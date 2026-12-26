@@ -15,7 +15,7 @@ static void cb1_clear_hdr10(struct mppl_video *p) {
 static bool cb1_bind_hdr10(struct mppl_video *p, const struct pl_color_space *color)
 {
     if (!p->ra_ctx || !ra_is_d3d11(p->ra_ctx->ra) ||
-        !ra_d3d11_ctx_can_request_hdr10(p->ra_ctx) ||
+        !ra_d3d11_ctx_can_request_cb1_hdr10(p->ra_ctx) ||
         color->transfer!=PL_COLOR_TRC_PQ || color->primaries!=PL_COLOR_PRIM_BT_2020 ||
         !(color->hdr.max_luma>=1 && color->hdr.max_luma<=10000) ||
         !pl_primaries_valid(&color->hdr.prim)) return false;
@@ -353,7 +353,7 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
     if (p->cb1_mode == MP_CB1_HDR10) {
         if (
 #if HAVE_CB1_D3D11_ADAPTER
-            !ra_d3d11_ctx_can_request_hdr10(p->ra_ctx) ||
+            !ra_d3d11_ctx_can_request_cb1_hdr10(p->ra_ctx) ||
             actual.repr.bits.color_depth!=10 || actual.repr.levels!=PL_COLOR_LEVELS_FULL ||
 #else
             target_unknown || display->transfer != PL_COLOR_TRC_PQ ||

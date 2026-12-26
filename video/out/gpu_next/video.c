@@ -1967,7 +1967,7 @@ enum mppl_video_hint mppl_video_get_target_hint(struct mppl_video *p, struct vo_
         if (!p->hdr210_vo || !mp_cb1_runtime_supported(p->gpu) ||
             (cb1_opts->cb1_reference == MP_CB1_HDR10 &&
 #if HAVE_CB1_D3D11_ADAPTER
-             !ra_d3d11_ctx_can_request_hdr10(p->ra_ctx)))
+             !ra_d3d11_ctx_can_request_cb1_hdr10(p->ra_ctx)))
 #else
              p->display_csp.transfer != PL_COLOR_TRC_PQ))
 #endif

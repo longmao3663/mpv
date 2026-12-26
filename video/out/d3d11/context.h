@@ -13,6 +13,7 @@ bool ra_d3d11_ctx_get_windows_display(struct ra_ctx *ra, struct vo_windows_displ
 bool ra_d3d11_ctx_get_output_desc(struct ra_ctx *ra, DXGI_OUTPUT_DESC1 *desc);
 bool ra_d3d11_ctx_set_output_space(struct ra_ctx *ra, int color_space);
 bool ra_d3d11_ctx_can_request_hdr10(struct ra_ctx *ra);
+bool ra_d3d11_ctx_can_request_cb1_hdr10(struct ra_ctx *ra);
 HRESULT ra_d3d11_ctx_set_hdr10_metadata(struct ra_ctx *ra,
                                        const DXGI_HDR_METADATA_HDR10 *metadata);
 

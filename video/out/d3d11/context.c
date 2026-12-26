@@ -811,6 +811,38 @@ bool ra_d3d11_ctx_can_request_hdr10(struct ra_ctx *ra)
            desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
 }
 
+/* CB1 is a 10-bit PQ swapchain contract, not an HDMI-wire bit-depth test.
+ * Windows HDR may be active on an 8-bit transport (DWM/driver dithering).
+ * Keep the display's PQ mode and actual RGB10A2 buffer/Present support as
+ * independent proofs. Do not relax MADVR/HDR210's existing admission. */
+bool ra_d3d11_ctx_can_request_cb1_hdr10(struct ra_ctx *ra)
+{
+    if (!ra || !ra->swapchain || ra->swapchain->fns != &d3d11_swapchain)
+        return false;
+    struct priv *p = ra->priv;
+    DXGI_OUTPUT_DESC1 display;
+    DXGI_SWAP_CHAIN_DESC buffer;
+    if ((p->opts->output_format != DXGI_FORMAT_UNKNOWN &&
+         p->opts->output_format != DXGI_FORMAT_R10G10B10A2_UNORM) ||
+        !ra_d3d11_ctx_get_output_desc(ra, &display) ||
+        display.BitsPerColor < 8 ||
+        display.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ||
+        !p->swapchain ||
+        FAILED(IDXGISwapChain_GetDesc(p->swapchain, &buffer)) ||
+        buffer.BufferDesc.Format != DXGI_FORMAT_R10G10B10A2_UNORM)
+        return false;
+    IDXGISwapChain3 *chain = NULL;
+    if (FAILED(IDXGISwapChain_QueryInterface(p->swapchain, &IID_IDXGISwapChain3,
+                                             (void **)&chain)))
+        return false;
+    UINT support = 0;
+    HRESULT hr = IDXGISwapChain3_CheckColorSpaceSupport(
+        chain, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, &support);
+    SAFE_RELEASE(chain);
+    return SUCCEEDED(hr) &&
+        (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT);
+}
+
 HRESULT ra_d3d11_ctx_set_hdr10_metadata(struct ra_ctx *ra,
                                        const DXGI_HDR_METADATA_HDR10 *metadata)
 {
