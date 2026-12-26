@@ -28,7 +28,16 @@ enum { Q=12 };
 struct decoder { AVCodecContext *dec; AVBSFContext *bsf; AVFrame *q[Q]; unsigned n; };
 struct snap { uint64_t bl,el,rpu,packet,image; unsigned count; int64_t pts; };
 struct output { pl_d3d11 dx; pl_renderer renderer; struct dvbridge_context *bridge;
-    ID3D11ComputeShader *shader; ID3D11DeviceContext *ctx; uint64_t pixels,bits; };
+    ID3D11ComputeShader *shader; ID3D11DeviceContext *ctx; uint64_t pixels,bits;
+    uint64_t epoch,picture;
+    void *sink;
+    // Called only with the just-reconstructed, CRC-verified same-frame carrier.
+    // The sink owns native Present admission. No state commit before its ACK.
+    bool (*present)(struct output *, ID3D11Texture2D *, unsigned, unsigned, int64_t, unsigned);
+    bool (*committed)(struct output *);
+    bool (*poll)(struct output *);
+    bool (*end_run)(struct output *,bool success,bool final);
+};
 struct constants { uint32_t width,height,count,zero,bytes[640]; };
 _Static_assert(sizeof(struct constants)==2576,"cbuf");
 static uint64_t fnv(uint64_t h,const uint8_t *p,size_t n){while(n--) h=(h^*p++)*UINT64_C(1099511628211);return h;}
@@ -97,6 +106,7 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
     const AVDOVIMetadata *md=m?(const void*)m->data:NULL;
     int w=bl->width,h=bl->height;
     int64_t pts=bl->best_effort_timestamp;
+    FAIL(o->poll&&!o->poll(o));
     FAIL(!el||pts!=el->best_effort_timestamp||pts==AV_NOPTS_VALUE||!tb.num||!tb.den||
          w<2||h<1||(w&1)||w>3840||h>2160);
     FAIL(!raw||!raw->size||!m||!dvbridge_dv_bounds(md,m->size)||!cb1_master_reference_transport(md,m->size));
@@ -146,6 +156,18 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
     ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx,0,1,&nulluav,NULL);
     ID3D11DeviceContext_CSSetConstantBuffers(ctx,0,1,&nullbuf);
     ID3D11DeviceContext_CSSetShader(ctx,NULL,NULL,0);
+    if(o->present){
+        // Present route: no CPU map/download, no further color processing.
+        // Any failed Present aborts the whole transaction, including metadata.
+        out->pts=pts;out->rpu=fnv(seed,raw->data,raw->size);
+        out->packet=fnv(seed,bytes,c.count*128);out->count=c.count;
+        FAIL(!o->present(o,pack,w,h,pts,c.count));
+        FAIL(!dvbridge_commit(o->bridge,cand));
+        FAIL(o->committed && !o->committed(o));
+        printf("present acknowledged epoch=%" PRIu64 " picture=%" PRIu64 " pts=%" PRId64 " DM=%016" PRIx64 " packets=%u\n",
+              o->epoch,o->picture,pts,out->packet,out->count);
+        ok=true;goto done;
+    }
     td.Usage=D3D11_USAGE_STAGING;td.BindFlags=0;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     HR(ID3D11Device_CreateTexture2D(d,&td,NULL,&read));
     td.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;HR(ID3D11Device_CreateTexture2D(d,&td,NULL,&rawread));
@@ -199,6 +221,7 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
            " source=%016" PRIx64 " count=%u pixel/DM-exact\n",pts,out->bl,out->el,out->rpu,out->packet,out->image,out->count);
     ok=true;
 done:
+    if(!ok && o->end_run)o->end_run(o,false,false); // freeze before per-frame GPU cleanup
     if(a.pData)ID3D11DeviceContext_Unmap(o->ctx,(ID3D11Resource*)read,0);
     if(b.pData)ID3D11DeviceContext_Unmap(o->ctx,(ID3D11Resource*)rawread,0);
     dvbridge_candidate_destroy(cand);
@@ -219,10 +242,13 @@ static bool run(struct output *o,const char *path,unsigned epochs,unsigned frame
     FAIL(!d_init(&bl,s,"bl_rpu")||!d_init(&el,s,"el"));
     FAIL(!(p=av_packet_alloc()));
     for(unsigned ep=0;ep<epochs;ep++) {
+        FAIL(o->poll&&!o->poll(o));
+        FAIL(o->epoch==UINT64_MAX);o->epoch++;o->picture=0;
         dvbridge_reset(o->bridge);pl_renderer_flush_cache(o->renderer);
         if(ep){FAIL(av_seek_frame(f,stream,0,AVSEEK_FLAG_BACKWARD)<0);clear(&bl);clear(&el);}
         int64_t ledger[128];unsigned used=0,doneframes=0;
         for(unsigned i=0;i<128 && doneframes<frames;i++){
+            FAIL(o->poll&&!o->poll(o));
             int rd=av_read_frame(f,p);
             FAIL(rd<0&&rd!=AVERROR_EOF);
             if(rd>=0 && p->stream_index!=stream){av_packet_unref(p);continue;}
@@ -235,6 +261,7 @@ static bool run(struct output *o,const char *path,unsigned epochs,unsigned frame
                 bool belongs=false;for(unsigned j=0;j<used;j++)belongs|=ledger[j]==pts;
                 FAIL(!belongs||pts!=e->best_effort_timestamp||(doneframes&&pts<=snaps[doneframes-1].pts));
                 struct snap v={0};
+                o->picture=doneframes+1;
                 FAIL(!render_pair(o,b,e,s->time_base,&v,!doneframes));
                 av_frame_free(&b);av_frame_free(&e);
                 if(ep){const struct snap *a=&snaps[doneframes];FAIL(v.pts!=a->pts||v.bl!=a->bl||v.el!=a->el||v.rpu!=a->rpu||v.packet!=a->packet||v.image!=a->image||v.count!=a->count);}
@@ -247,7 +274,8 @@ static bool run(struct output *o,const char *path,unsigned epochs,unsigned frame
         printf("epoch %u: %u dual-decoder pairs (%s)\n",ep+1,doneframes,ep?"after seek":"initial");
     }
     ok=true;
-done:av_frame_free(&b);av_frame_free(&e);av_packet_free(&p);dispose(&bl);dispose(&el);avformat_close_input(&f);return ok;
+done:if(o->end_run)ok=o->end_run(o,ok,true); // disarmed before decoder destruction on EOF/error
+    av_frame_free(&b);av_frame_free(&e);av_packet_free(&p);dispose(&bl);dispose(&el);avformat_close_input(&f);return ok;
 }
 int main(int argc,char **argv){
     struct output o={0};pl_log log=NULL;ID3DBlob *bin=NULL,*err=NULL;FILE *shader=NULL;char *source=NULL;
