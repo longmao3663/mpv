@@ -12,6 +12,12 @@
 #include <libavcodec/bsf.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
+#ifdef TVLED_V8_FEL_ORACLE
+#include <stdbool.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_d3d11va.h>
+static bool v8_hw_copy; // dedicated offline QA executable only
+#endif
 #include <libplacebo/d3d11.h>
 #include <libplacebo/utils/libav.h>
 #include "cb1_master_reference.h"
@@ -44,6 +50,20 @@ static uint64_t fnv(uint64_t h,const uint8_t *p,size_t n){while(n--) h=(h^*p++)*
 static const uint64_t seed=UINT64_C(14695981039346656037);
 static uint64_t frame_hash(const AVFrame *f) {
     uint64_t h=seed;const AVPixFmtDescriptor *d=av_pix_fmt_desc_get(f->format);
+#ifdef TVLED_V8_FEL_ORACLE
+    if(d && f->format==AV_PIX_FMT_P010LE) {
+        // Normalize hardware copyback layout to the same canonical hash as
+        // planar 10-bit software decode. Read only the visible coded samples.
+        for(int c=0;c<3;c++)
+            for(int y=0;y<(c?f->height/2:f->height);y++)
+                for(int x=0;x<(c?f->width/2:f->width);x++) {
+                    const uint8_t *p=f->data[!!c]+(ptrdiff_t)y*f->linesize[!!c]+(c?4*x+2*(c-1):2*x);
+                    unsigned code=(p[0]+256*p[1])>>6;
+                    uint8_t a[]={code,code>>8}; h=fnv(h,a,2);
+                }
+        return h;
+    }
+#endif
     if(!d||f->format!=AV_PIX_FMT_YUV420P10LE)return 0;
     for(int p=0;p<3;p++){
         int n=av_image_get_linesize(f->format,f->width,p);
@@ -52,6 +72,30 @@ static uint64_t frame_hash(const AVFrame *f) {
             h=fnv(h,f->data[p]+(ptrdiff_t)y*f->linesize[p],n);
     }return h;
 }
+#ifdef TVLED_V8_FEL_ORACLE
+static enum AVPixelFormat v8_hw_format(AVCodecContext *ctx,const enum AVPixelFormat *p) {
+    for(;*p!=AV_PIX_FMT_NONE;p++) if(*p==AV_PIX_FMT_D3D11)return *p;
+    return AV_PIX_FMT_NONE; // QA hard requirement, never silently fall back
+}
+static bool v8_hw_download(AVFrame **fp) {
+    AVFrame *f=*fp,*sw=NULL;
+    AVHWFramesContext *h=f->hw_frames_ctx?(void*)f->hw_frames_ctx->data:NULL;
+    if(f->format!=AV_PIX_FMT_D3D11||!h||!h->device_ctx||
+       h->device_ctx->type!=AV_HWDEVICE_TYPE_D3D11VA||
+       h->format!=AV_PIX_FMT_D3D11||h->sw_format!=AV_PIX_FMT_P010LE||
+       !f->data[0]||!f->buf[0])return false;
+    ID3D11Texture2D *t=(void*)f->data[0];
+    D3D11_TEXTURE2D_DESC td;
+    ID3D11Texture2D_GetDesc(t,&td);
+    if(td.Format!=DXGI_FORMAT_P010||(uintptr_t)f->data[1]>=td.ArraySize)return false;
+    sw=av_frame_alloc();if(!sw)return false;
+    if(av_hwframe_transfer_data(sw,f,0)<0||sw->format!=AV_PIX_FMT_P010LE||
+       av_frame_copy_props(sw,f)<0) {av_frame_free(&sw);return false;}
+    fprintf(stderr,"P5_DUAL_HW pts=%"PRId64" size=%dx%d device=d3d11va frames=d3d11 texture=P010 download=p010le\n",
+            f->best_effort_timestamp,f->width,f->height);
+    av_frame_free(fp);*fp=sw;return true;
+}
+#endif
 static bool d_init(struct decoder *d,const AVStream *s,const char *mode) {
     const AVBitStreamFilter *filter=av_bsf_get_by_name("dovi_split");
     if(!filter||av_bsf_alloc(filter,&d->bsf)<0||avcodec_parameters_copy(d->bsf->par_in,s->codecpar)<0)return false;
@@ -60,6 +104,14 @@ static bool d_init(struct decoder *d,const AVStream *s,const char *mode) {
     const AVCodec *codec=avcodec_find_decoder(d->bsf->par_out->codec_id);
     if(!codec||!(d->dec=avcodec_alloc_context3(codec))||avcodec_parameters_to_context(d->dec,d->bsf->par_out)<0)return false;
     d->dec->pkt_timebase=s->time_base;d->dec->thread_count=2;
+#ifdef TVLED_V8_FEL_ORACLE
+    if(v8_hw_copy) {
+        d->dec->thread_count=1;
+        d->dec->get_format=v8_hw_format;
+        d->dec->extra_hw_frames=Q;
+        if(av_hwdevice_ctx_create(&d->dec->hw_device_ctx,AV_HWDEVICE_TYPE_D3D11VA,NULL,NULL,0)<0)return false;
+    }
+#endif
     return avcodec_open2(d->dec,codec,NULL)>=0;
 }
 static bool receive(struct decoder *d) {
@@ -67,6 +119,9 @@ static bool receive(struct decoder *d) {
         AVFrame *f=av_frame_alloc();if(!f)return false;
         int r=avcodec_receive_frame(d->dec,f);
         if(r<0){av_frame_free(&f);return r==AVERROR(EAGAIN)||r==AVERROR_EOF;}
+#ifdef TVLED_V8_FEL_ORACLE
+        if(v8_hw_copy&&!v8_hw_download(&f)){av_frame_free(&f);return false;}
+#endif
         if(d->n==Q||f->best_effort_timestamp==AV_NOPTS_VALUE||
           (d->n && f->best_effort_timestamp<=d->q[d->n-1]->best_effort_timestamp)){av_frame_free(&f);return false;}
         d->q[d->n++]=f;
@@ -94,6 +149,11 @@ static AVFrame *pop(struct decoder *d) {
     AVFrame *f=d->q[0];--d->n;memmove(d->q,d->q+1,d->n*sizeof(f));return f;
 }
 static unsigned parity(unsigned y,unsigned c){unsigned p=c&1;for(unsigned b=1;b<12;b++)p^=(c>>b)&1;for(unsigned b=0;b<12;b++)p^=(y>>b)&1;return p;}
+#ifdef TVLED_V8_FEL_ORACLE
+static bool v8_test_wrong_phase,v8_test_swap;
+#include "windows-tvled-v8-oracle.h"
+static bool v8_test_top;
+#endif
 static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,struct snap *out,bool first) {
     bool ok=false,bmap=false,emap=false,mismatch=false;
     pl_tex bt[4]={0},et[4]={0},dest=NULL;struct pl_frame bi={0},ei={0};
@@ -117,6 +177,9 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
     struct pl_cb1_dovi_reference ref;
     FAIL(cb1_master_reference_map(&ref,md,m->size,false)==CB1_MASTER_READY);
     FAIL(cb1_master_reference_map(&ref,md,m->size,true)!=CB1_MASTER_READY||!ref.residual);
+#ifdef TVLED_V8_FEL_ORACLE
+    if(v8_test_top) bl->chroma_location=el->chroma_location=AVCHROMA_LOC_TOPLEFT;
+#endif
     FAIL(!pl_map_avframe_ex(o->dx->gpu,&bi,pl_avframe_params(.frame=bl,.tex=bt)));bmap=true;
     FAIL(!pl_map_avframe_ex(o->dx->gpu,&ei,pl_avframe_params(.frame=el,.tex=et,.map_dovi=false)));emap=true;
     bi.enhancement_layer=&ei;
@@ -175,6 +238,9 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
     ID3D11DeviceContext_CopyResource(ctx,(ID3D11Resource*)rawread,(ID3D11Resource*)src);
     HR(ID3D11DeviceContext_Map(ctx,(ID3D11Resource*)read,0,D3D11_MAP_READ,0,&a));
     HR(ID3D11DeviceContext_Map(ctx,(ID3D11Resource*)rawread,0,D3D11_MAP_READ,0,&b));
+#ifdef TVLED_V8_FEL_ORACLE
+    FAIL(!v8_oracle(bl,el,md,&b,bi.planes[1].shift_y == -.5f));
+#endif
     uint64_t image=seed,bitcounts=0;
     for(unsigned y=0;y<(unsigned)h&&!mismatch;y++){
         const uint8_t *row=(uint8_t*)a.pData+y*a.RowPitch;
@@ -280,6 +346,16 @@ done:if(o->end_run)ok=o->end_run(o,ok,true); // disarmed before decoder destruct
 int main(int argc,char **argv){
     struct output o={0};pl_log log=NULL;ID3DBlob *bin=NULL,*err=NULL;FILE *shader=NULL;char *source=NULL;
     struct snap a[2]={0},b[1]={0};int rc=1;
+#ifdef TVLED_V8_FEL_ORACLE
+    if(argc==5){
+        if(!strcmp(argv[4],"--synthetic-top-left"))      v8_test_top=true;
+        else if(!strcmp(argv[4],"--fault-chroma-swap")) v8_test_swap=true;
+        else if(!strcmp(argv[4],"--fault-chroma-phase"))v8_test_wrong_phase=true;
+        else if(!strcmp(argv[4],"--hardware-copy"))v8_hw_copy=true;
+        else return 2;
+        argc--;
+    }
+#endif
     if(argc!=4){fprintf(stderr,"usage: fel.exe shader.hlsl synthetic-main.mp4 same-BL-other-EL.mp4\n");return 2;}
     FAIL(!(shader=fopen(argv[1],"rb")));FAIL(fseek(shader,0,SEEK_END));long n=ftell(shader);
     FAIL(n<=0||n>65536||fseek(shader,0,SEEK_SET)||!(source=malloc(n))||fread(source,1,n,shader)!=(size_t)n);
