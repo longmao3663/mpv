@@ -124,7 +124,7 @@ struct hwdec_slot {
     struct timer_pool *timer;
     struct mp_pass_perf perf;
     struct mp_image *owner;   // queue entry image that owns the mapping
-    bool acquired;            // between acquire and release of a render pass
+    unsigned acquired;        // nested access leases for this exact owner only
     pl_tex tex[4];            // plane textures of the current mapping
 };
 
@@ -172,6 +172,7 @@ struct mppl_video {
     struct ra_hwdec_ctx hwdec_ctx;
     struct hwdec_slot hwdec;
     struct hwdec_slot el_hwdec;
+    struct vo_dv_transfer dv_transfer;
     struct vo *hdr210_vo;
 #if HAVE_CB1_ADAPTER
     struct mp_cb1 *cb1;
@@ -452,9 +453,8 @@ const struct m_sub_options gl_next_conf = {
 
 struct frame_priv {
     struct mppl_video *p;
-#if HAVE_CB1_ADAPTER
     uint64_t vo_frame_id; // exact original VO identity at queue insertion
-#endif
+    enum dv_transfer_path bl_transfer, el_transfer;
     struct overlay_state subs;
     uint64_t osd_sync;
     struct ra_hwdec *hwdec;
@@ -905,13 +905,16 @@ static bool slot_reconfig(struct mppl_video *p, struct hwdec_slot *s,
                           const struct mp_image_params *par)
 {
     if (s->mapper) {
-        if (mp_image_params_static_equal(par, &s->mapper->src_params)) {
+        if (s->mapper->owner == hwdec &&
+            mp_image_params_static_equal(par, &s->mapper->src_params)) {
             s->mapper->src_params.repr.dovi = par->repr.dovi;
             s->mapper->dst_params.repr.dovi = par->repr.dovi;
             s->mapper->src_params.color.hdr = par->color.hdr;
             s->mapper->dst_params.color.hdr = par->color.hdr;
             return true;
         }
+        if (s->acquired)
+            return false;
         slot_unmap(p, s);
         ra_hwdec_mapper_free(&s->mapper);
         timer_pool_destroy(s->timer);
@@ -984,6 +987,7 @@ static bool slot_acquire(struct mppl_video *p, struct hwdec_slot *s,
 
         stats_time_start(p->stats, "hwdec-map");
         timer_pool_start(s->timer);
+        s->mapper->require_exact_extent = owner->dovi_layered || owner->dovi_split_au || owner->enhancement_layer;
         int ret = ra_hwdec_mapper_map(s->mapper, mpi);
         timer_pool_stop(s->timer);
         stats_time_end(p->stats, "hwdec-map");
@@ -995,11 +999,11 @@ static bool slot_acquire(struct mppl_video *p, struct hwdec_slot *s,
         s->owner = owner;
     }
 
-    if (ra_hwdec_mapper_begin_access(s->mapper) < 0)
+    if (!s->acquired && ra_hwdec_mapper_begin_access(s->mapper) < 0)
         return false;
     // Set before handing out textures so that the release libplacebo issues
     // after a failed acquire ends the access again.
-    s->acquired = true;
+    s->acquired++;
 
     for (int n = 0; n < frame->num_planes; n++) {
         if (!s->tex[n])
@@ -1018,8 +1022,26 @@ static void slot_release(struct hwdec_slot *s)
 {
     if (!s->acquired)
         return;
-    ra_hwdec_mapper_end_access(s->mapper);
-    s->acquired = false;
+    if (--s->acquired == 0)
+        ra_hwdec_mapper_end_access(s->mapper);
+}
+
+static enum dv_transfer_path mapped_transfer(struct hwdec_slot *s)
+{
+    switch (s->mapper->transfer) {
+    case RA_HWDEC_TRANSFER_D3D11_DIRECT: return DV_TRANSFER_GPU_DIRECT;
+    case RA_HWDEC_TRANSFER_D3D11_GPU_COPY: return DV_TRANSFER_GPU_COPY;
+    default: return DV_TRANSFER_UNKNOWN;
+    }
+}
+
+static enum dv_transfer_path uploaded_transfer(struct mp_image *img)
+{
+    if (img->decoder_proof == MP_DEC_PROOF_D3D11_COPY)
+        return DV_TRANSFER_CPU_COPYBACK_UPLOAD;
+    if (img->decoder_proof == MP_DEC_PROOF_SOFTWARE)
+        return DV_TRANSFER_SOFTWARE_UPLOAD;
+    return DV_TRANSFER_UNKNOWN;
 }
 
 static bool hwdec_acquire(pl_gpu gpu, struct pl_frame *frame)
@@ -1027,15 +1049,18 @@ static bool hwdec_acquire(pl_gpu gpu, struct pl_frame *frame)
     struct mp_image *mpi = frame->user_data;
     struct frame_priv *fp = mpi->priv;
     struct mppl_video *p = fp->p;
-    return slot_reconfig(p, fp->hwdec_slot, fp->hwdec, &mpi->params) &&
-           slot_acquire(p, fp->hwdec_slot, mpi, mpi, frame);
+    bool ok = slot_reconfig(p, fp->hwdec_slot, fp->hwdec, &mpi->params) &&
+              slot_acquire(p, fp->hwdec_slot, mpi, mpi, frame);
+    fp->bl_transfer = ok ? mapped_transfer(fp->hwdec_slot) : DV_TRANSFER_UNKNOWN;
+    return ok;
 }
 
 static void hwdec_release(pl_gpu gpu, struct pl_frame *frame)
 {
     struct mp_image *mpi = frame->user_data;
     struct frame_priv *fp = mpi->priv;
-    slot_release(fp->hwdec_slot);
+    if (fp->hwdec_slot->owner == mpi)
+        slot_release(fp->hwdec_slot);
 }
 
 static bool hwdec_acquire_el(pl_gpu gpu, struct pl_frame *frame)
@@ -1045,8 +1070,10 @@ static bool hwdec_acquire_el(pl_gpu gpu, struct pl_frame *frame)
     struct frame_priv *fp = bl_mpi->priv;
     struct mppl_video *p = fp->p;
     // The EL image belongs to the BL queue entry, which therefore owns the slot.
-    return slot_reconfig(p, &p->el_hwdec, fp->el_hwdec, &el_mpi->params) &&
-           slot_acquire(p, &p->el_hwdec, bl_mpi, el_mpi, frame);
+    bool ok = slot_reconfig(p, &p->el_hwdec, fp->el_hwdec, &el_mpi->params) &&
+              slot_acquire(p, &p->el_hwdec, bl_mpi, el_mpi, frame);
+    fp->el_transfer = ok ? mapped_transfer(&p->el_hwdec) : DV_TRANSFER_UNKNOWN;
+    return ok;
 }
 
 static void hwdec_release_el(pl_gpu gpu, struct pl_frame *frame)
@@ -1054,7 +1081,8 @@ static void hwdec_release_el(pl_gpu gpu, struct pl_frame *frame)
     struct mp_image *bl_mpi = frame->user_data;
     struct frame_priv *fp = bl_mpi->priv;
     struct mppl_video *p = fp->p;
-    slot_release(&p->el_hwdec);
+    if (p->el_hwdec.owner == bl_mpi)
+        slot_release(&p->el_hwdec);
 }
 
 static bool format_supported(struct mppl_video *p, int format, bool use_uint)
@@ -1287,6 +1315,7 @@ static bool map_frame(pl_gpu gpu, pl_tex *tex, const struct pl_source_frame *src
             return false;
         }
         p->sw_upload_perf = timer_pool_measure(p->sw_upload_timer);
+        fp->bl_transfer = uploaded_transfer(mpi);
     }
 
     // Update chroma location, must be done after initializing planes
@@ -1321,6 +1350,8 @@ static bool map_frame(pl_gpu gpu, pl_tex *tex, const struct pl_source_frame *src
             setup_hwdec_plane_mapping(&fp->el_frame, &desc);
         } else if (el_ok) {
             el_ok = upload_planes_sw(p, gpu, el, &fp->el_frame, fp->el_tex);
+            if (el_ok)
+                fp->el_transfer = uploaded_transfer(el);
         }
 
         if (el_ok) {
@@ -1749,9 +1780,7 @@ void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
         struct frame_priv *fp = talloc_zero(mpi, struct frame_priv);
         mpi->priv = fp;
         fp->p = p;
-#if HAVE_CB1_ADAPTER
         fp->vo_frame_id = id;
-#endif
 
         // Un-round the PTS relative to the last pushed frame, which may be
         // more than one frame back. If that fails, keep the offset of that
@@ -2018,6 +2047,39 @@ void mppl_video_skip_frame(struct mppl_video *p, struct vo_frame *frame)
     }
 }
 
+// Publish only a successful draw of the exact current VO frame, never a
+// neighbor from an interpolated mix or a stale mapping after seek.
+static void dv_transfer_rendered(struct mppl_video *p, struct vo_frame *frame,
+                                 const struct pl_frame_mix *mix)
+{
+    if (!frame->current || !frame->frame_id || !(frame->current->dovi_layered || frame->current->dovi_split_au || frame->current->enhancement_layer))
+        return;
+    for (int i = 0; i < mix->num_frames; i++) {
+        const struct pl_frame *plf = mix->frames[i];
+        struct mp_image *m = plf ? plf->user_data : NULL;
+        struct frame_priv *fp = m ? m->priv : NULL;
+        if (!fp || fp->p != p || fp->vo_frame_id != frame->frame_id ||
+            m->pts != frame->current->pts || m->dovi_au_id != frame->current->dovi_au_id)
+            continue;
+        p->dv_transfer = (struct vo_dv_transfer){
+            .frame_id = frame->frame_id, .au_id = m->dovi_au_id, .pts = m->pts,
+            .bl = fp->bl_transfer,
+            .el = m->enhancement_layer && plf->enhancement_layer ?
+                  fp->el_transfer : DV_TRANSFER_UNKNOWN,
+        };
+        MP_TRACE(p, "DV source transfer frame=%"PRIu64" au=%"PRIu64" pts=%.6f bl=%d el=%d\n",
+                 p->dv_transfer.frame_id, p->dv_transfer.au_id, p->dv_transfer.pts,
+                 p->dv_transfer.bl, p->dv_transfer.el);
+        return;
+    }
+}
+
+bool mppl_video_get_dv_transfer(struct mppl_video *p, struct vo_dv_transfer *out)
+{
+    *out = p->dv_transfer;
+    return out->frame_id != 0;
+}
+
 // Render a frame to a target. hint is the color space requested for the
 // target when hinting is in use, NULL otherwise.
 bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
@@ -2025,6 +2087,7 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
                              const struct pl_color_space *hint,
                              struct mp_image_params *target_params)
 {
+    p->dv_transfer = (struct vo_dv_transfer){0};
     p->fb_depth = fb_depth;
     pl_options pars = p->pars;
     pl_gpu gpu = p->gpu;
@@ -2407,8 +2470,10 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
 #if HAVE_CB1_ADAPTER
     if (p->cb1_mode != MP_CB1_OFF && frame->current) {
         if (cb1_route_draw(p, frame, &mix, &target, swframe, &params,
-                           can_interpolate, target_unknown, &target_csp, target_params))
+                           can_interpolate, target_unknown, &target_csp, target_params)) {
             valid = true;
+            dv_transfer_rendered(p, frame, &mix);
+        }
         // Explicit requested route is never silently relabelled native.
         goto done;
     }
@@ -2422,6 +2487,7 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
         goto done;
     }
 
+    dv_transfer_rendered(p, frame, &mix);
     struct pl_frame ref_frame;
     pl_frames_infer_mix(p->rr, &mix, &target, &ref_frame);
 
@@ -2886,6 +2952,7 @@ bool mppl_video_showing_interpolated_frame(struct mppl_video *p)
 
 void mppl_video_reset(struct mppl_video *p)
 {
+    p->dv_transfer = (struct vo_dv_transfer){0};
 #if HAVE_CB1_ADAPTER
     cb1_route_reset(p);
 #endif
@@ -2899,6 +2966,7 @@ void mppl_video_reset(struct mppl_video *p)
 // Drop the queued frames and what was mapped for them.
 void mppl_video_flush(struct mppl_video *p)
 {
+    p->dv_transfer = (struct vo_dv_transfer){0};
     reset_queue(p);
     slot_uninit(p, &p->hwdec);
     slot_uninit(p, &p->el_hwdec);

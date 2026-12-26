@@ -103,6 +103,8 @@ struct mpv_render_context {
     struct vo *vo;
     uint64_t frame_id_offset;       // added to the frame IDs of the VO
     uint64_t last_frame_id;         // highest ID a frame was passed on with
+    uint64_t dv_generation;
+    struct vo_dv_transfer dv_transfer; // protected by ctx->lock
 
     // --- Mostly immutable after init.
     struct mp_hwdec_devices *hwdec_devs;
@@ -143,6 +145,8 @@ void *get_mpv_render_param(mpv_render_param *params, mpv_render_param_type type,
 
 static void forget_frames(struct mpv_render_context *ctx, bool all)
 {
+    ctx->dv_generation++;
+    ctx->dv_transfer = (struct vo_dv_transfer){0};
     mp_cond_broadcast(&ctx->video_wait);
     if (all) {
         talloc_free(ctx->cur_frame);
@@ -417,6 +421,8 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
     if (!frame)
         frame = &dummy;
 
+    uint64_t dv_generation = ctx->dv_generation;
+    uint64_t frame_offset = ctx->frame_id_offset;
     mp_mutex_unlock(&ctx->lock);
 
     MP_STATS(ctx, "glcb-render");
@@ -425,6 +431,20 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
 
     if (do_render)
         err = ctx->renderer->fns->render(ctx->renderer, params, frame);
+    struct vo_dv_transfer transfer = {0};
+    bool have = do_render && err >= 0 && ctx->renderer->fns->get_dv_transfer &&
+                ctx->renderer->fns->get_dv_transfer(ctx->renderer, &transfer) &&
+                transfer.frame_id == frame->frame_id && transfer.frame_id > frame_offset;
+    mp_mutex_lock(&ctx->lock);
+    if (ctx->dv_generation == dv_generation && ctx->frame_id_offset == frame_offset) {
+        if (have) {
+            transfer.frame_id -= frame_offset;
+            ctx->dv_transfer = transfer;
+        } else {
+            ctx->dv_transfer = (struct vo_dv_transfer){0};
+        }
+    }
+    mp_mutex_unlock(&ctx->lock);
 
     if (frame != &dummy)
         talloc_free(frame);
@@ -622,6 +642,11 @@ static int control(struct vo *vo, uint32_t request, void *data)
     struct mpv_render_context *ctx = p->ctx;
 
     switch (request) {
+    case VOCTRL_GET_DV_TRANSFER:
+        mp_mutex_lock(&ctx->lock);
+        *(struct vo_dv_transfer *)data = ctx->dv_transfer;
+        mp_mutex_unlock(&ctx->lock);
+        return VO_TRUE;
     case VOCTRL_RESET:
         mp_mutex_lock(&ctx->lock);
         forget_frames(ctx, false);

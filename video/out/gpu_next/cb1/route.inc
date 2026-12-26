@@ -429,8 +429,8 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
         .peak_nits=p->cb1_peak, .black_nits=p->cb1_black,
         .panel=p->cb1_panel, .gamut=p->cb1_gamut, .revision=p->cb1_revision,
     };
-    // pl_queue owns the mapped source and EL until the synchronous adapter
-    // completes. Acquire/release-managed hardware images are not admitted.
+    // pl_queue owns both source images until the synchronous adapter finishes.
+    // On D3D11 the adapter acquires and releases BL/EL independently.
     enum mp_cb1_result status = mp_cb1_prepare(p->cb1, &picture, &p->cb1_ticket);
     if (status != MP_CB1_PREPARED)
         return cb1_reject(p, mp_cb1_result_reason(status));

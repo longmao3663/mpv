@@ -180,7 +180,7 @@ const char *mp_cb1_layer_name(enum mp_cb1_layer layer)
     return "unknown";
 }
 
-enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture *p,
+static enum mp_cb1_result cb1_prepare_mapped(struct mp_cb1 *s, const struct mp_cb1_picture *p,
                                  struct cb1_host_ticket *ticket)
 {
     if (!s || s->failed || !p || !ticket || s->prepared_target ||
@@ -412,6 +412,68 @@ enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture 
     };
     s->prepared_target = tex;
     return MP_CB1_PREPARED;
+}
+
+// CB1's synchronous D3D11 core needs imported original decoded textures,
+// not a software copy. Take both render-facing frame leases first, then
+// remove callbacks from the temporary descriptors so libplacebo cannot
+// acquire either lease again during reconstruction.
+enum mp_cb1_result mp_cb1_prepare(struct mp_cb1 *s, const struct mp_cb1_picture *p,
+                                 struct cb1_host_ticket *ticket)
+{
+#if HAVE_CB1_D3D11_ADAPTER
+    if (!s || !p || !p->source || !ticket)
+        return MP_CB1_UNAVAILABLE;
+    struct mp_cb1_picture mapped = *p;
+    struct pl_frame bl = *p->source, el = {0};
+    mapped.source = &bl;
+    bool got_bl = false, got_el = false;
+    void (*release_bl)(pl_gpu, struct pl_frame *) = bl.release;
+    void (*release_el)(pl_gpu, struct pl_frame *) = NULL;
+    enum mp_cb1_result result = MP_CB1_SOURCE_REJECTED;
+    if (bl.acquire) {
+        if (!release_bl)
+            goto done;
+        got_bl = true; // failed acquire may still need release
+        if (!bl.acquire(s->gpu, &bl))
+            goto done;
+        bl.acquire = NULL;
+        bl.release = NULL;
+    }
+    if (bl.enhancement_layer && p->el_matched && p->metadata &&
+        dvbridge_metadata_bounds(p->metadata, p->metadata_size) &&
+        !av_dovi_get_header(p->metadata)->disable_residual_flag &&
+        !dvbridge_dv_is_mel(p->metadata)) {
+        el = *bl.enhancement_layer;
+        bl.enhancement_layer = &el;
+        result = MP_CB1_FEL_REJECTED;
+        release_el = el.release;
+        if (el.acquire) {
+            if (!release_el)
+                goto done;
+            got_el = true;
+            if (!el.acquire(s->gpu, &el))
+                goto done;
+            el.acquire = NULL;
+            el.release = NULL;
+        }
+    }
+    result = cb1_prepare_mapped(s, &mapped, ticket);
+done:
+    // Even rejected partial acquisitions may have queued D3D11 work. Finish
+    // before releasing the decoder surfaces; a lost device cannot be reused.
+    // A successful cb1_prepare_mapped() already finished GPU work. Only
+    // failed/partial admission needs this additional conservative drain.
+    if ((got_bl || got_el) && result != MP_CB1_PREPARED)
+        pl_gpu_finish(s->gpu);
+    if (got_el)
+        release_el(s->gpu, &el);
+    if (got_bl)
+        release_bl(s->gpu, &bl);
+    return result;
+#else
+    return cb1_prepare_mapped(s, p, ticket);
+#endif
 }
 
 bool mp_cb1_prepared_signal(const struct mp_cb1 *s, struct pl_color_space *color,

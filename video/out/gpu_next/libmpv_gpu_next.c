@@ -205,6 +205,12 @@ static void screenshot(struct render_backend *ctx, struct vo_frame *frame,
     mppl_video_screenshot(p->renderer, args);
 }
 
+static bool dv_transfer(struct render_backend *ctx, struct vo_dv_transfer *out)
+{
+    struct priv *p = ctx->priv;
+    return mppl_video_get_dv_transfer(p->renderer, out);
+}
+
 static void perfdata(struct render_backend *ctx,
                      struct voctrl_performance_data *out)
 {
@@ -240,6 +246,7 @@ const struct render_backend_fns render_backend_gpu_next = {
     .render = render,
     .get_image = get_image,
     .screenshot = screenshot,
+    .get_dv_transfer = dv_transfer,
     .perfdata = perfdata,
     .destroy = destroy,
 };

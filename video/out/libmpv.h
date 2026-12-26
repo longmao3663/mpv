@@ -59,6 +59,7 @@ struct render_backend_fns {
     void (*set_paused)(struct render_backend *ctx, bool paused);
     void (*screenshot)(struct render_backend *ctx, struct vo_frame *frame,
                        struct voctrl_screenshot *args);
+    bool (*get_dv_transfer)(struct render_backend *ctx, struct vo_dv_transfer *out);
     void (*perfdata)(struct render_backend *ctx,
                      struct voctrl_performance_data *out);
     // Like vo_driver.get_image().

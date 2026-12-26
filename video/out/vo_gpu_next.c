@@ -274,6 +274,9 @@ static int control(struct vo *vo, uint32_t request, void *data)
         mppl_video_screenshot(p->renderer, data);
         return true;
 
+    case VOCTRL_GET_DV_TRANSFER:
+        return mppl_video_get_dv_transfer(p->renderer, data) ? VO_TRUE : VO_FALSE;
+
     case VOCTRL_GET_HDR210_OUTPUT:
     case VOCTRL_GET_WINDOWS_DISPLAY:
     case VOCTRL_GET_PEAK_DETECT:

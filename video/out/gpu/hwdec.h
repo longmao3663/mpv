@@ -65,6 +65,14 @@ struct ra_hwdec_mapper {
     // ->map()). NULL if unmapped. The mapper can also clear this reference if
     // the mapped textures contain a full copy.
     struct mp_image *src;
+    // Actual operation completed for this mapper's current source; reset on
+    // unmap. This is not the decoder preference or a presentation receipt.
+    enum {
+        RA_HWDEC_TRANSFER_UNKNOWN = 0,
+        RA_HWDEC_TRANSFER_D3D11_DIRECT,
+        RA_HWDEC_TRANSFER_D3D11_GPU_COPY,
+    } transfer;
+    bool require_exact_extent; // e.g. original full-raster DV BL/EL
 
     // The mapped textures and metadata about them. These fields change if a
     // new frame is mapped (or unmapped), but otherwise remain constant.

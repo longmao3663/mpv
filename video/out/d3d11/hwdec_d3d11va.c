@@ -167,11 +167,12 @@ static void mapper_uninit(struct ra_hwdec_mapper *mapper)
     SAFE_RELEASE(p->ctx);
 }
 
+static int mapper_create_copy(struct ra_hwdec_mapper *mapper);
+
 static int mapper_init(struct ra_hwdec_mapper *mapper)
 {
     struct priv_owner *o = mapper->owner->priv;
     struct priv *p = mapper->priv;
-    HRESULT hr;
 
     mapper->dst_params = mapper->src_params;
     mapper->dst_params.imgfmt = mapper->src_params.hw_subfmt;
@@ -197,8 +198,25 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
 
     // In the zero-copy path, we create the ra_tex objects in the map operation,
     // so storing the per-plane formats above is all that's needed.
+    // Even-sized semiplanar destinations are required both by direct
+    // admission and by the optional GPU-only staging fallback.
+    if (p->num_planes == 2) {
+        mapper->dst_params.w = MP_ALIGN_UP(mapper->dst_params.w, 2);
+        mapper->dst_params.h = MP_ALIGN_UP(mapper->dst_params.h, 2);
+    }
     if (o->opts->zero_copy)
         return 0;
+    return mapper_create_copy(mapper);
+}
+
+static int mapper_create_copy(struct ra_hwdec_mapper *mapper)
+{
+    struct priv_owner *o = mapper->owner->priv;
+    struct priv *p = mapper->priv;
+    const struct d3d11_format *fmt = d3d11_format_for_imgfmt(mapper->dst_params.imgfmt);
+    HRESULT hr;
+    if (!fmt)
+        return -1;
 
     // Only the semiplanar 4:2:0 textures require even dimensions. Packed RGB
     // frames from hardware filters can have an unpadded, odd-sized texture.
@@ -232,6 +250,7 @@ static int mapper_init(struct ra_hwdec_mapper *mapper)
             p->fmt[i]);
         if (!mapper->tex[i]) {
             MP_FATAL(mapper, "Could not create RA texture view\n");
+            mapper_uninit(mapper);
             return -1;
         }
     }
@@ -246,9 +265,55 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
 {
     struct priv *p = mapper->priv;
     ID3D11Texture2D *tex = (void *)mapper->src->planes[0];
-    int subresource = (intptr_t)mapper->src->planes[1];
+    struct priv_owner *o = mapper->owner->priv;
+    intptr_t subresource = (intptr_t)mapper->src->planes[1];
+    const struct d3d11_format *fmt = d3d11_format_for_imgfmt(mapper->dst_params.imgfmt);
+    if (!tex || !fmt || subresource < 0)
+        return -1;
+    ID3D11Device *source_device = NULL;
+    ID3D11Texture2D_GetDevice(tex, &source_device);
+    bool same_device = source_device == o->device;
+    SAFE_RELEASE(source_device);
     D3D11_TEXTURE2D_DESC desc2d;
     ID3D11Texture2D_GetDesc(tex, &desc2d);
+    if (!same_device || desc2d.Format != fmt->dxfmt || desc2d.MipLevels != 1 ||
+        desc2d.SampleDesc.Count != 1 || (uint64_t)subresource >= desc2d.ArraySize ||
+        desc2d.Width < mapper->dst_params.w || desc2d.Height < mapper->dst_params.h) {
+        MP_ERR(mapper, "D3D11 decoded texture device/format/slice/extent mismatch.\n");
+        return -1;
+    }
+
+    // A padded decoder surface cannot be interpreted as a full-raster CB1
+    // source. If it or its SRV is incompatible, fall back only to same-device
+    // GPU staging, never to a CPU download. Retain that mapper's copy texture.
+    if (!p->copy_tex) {
+        bool direct = (desc2d.BindFlags & D3D11_BIND_SHADER_RESOURCE) &&
+            (!mapper->require_exact_extent ||
+             (desc2d.Width == mapper->dst_params.w && desc2d.Height == mapper->dst_params.h));
+        if (direct) {
+            for (int i = 0; i < p->num_planes; i++) {
+                int div = i >= 1 ? 2 : 1;
+                mapper->tex[i] = ra_d3d11_wrap_tex_video(mapper->ra, tex,
+                    desc2d.Width / div, desc2d.Height / div, subresource, p->fmt[i]);
+                if (!mapper->tex[i]) {
+                    direct = false;
+                    break;
+                }
+            }
+            if (direct) {
+                mapper->transfer = RA_HWDEC_TRANSFER_D3D11_DIRECT;
+                return 0;
+            }
+        }
+        MP_VERBOSE(mapper, "D3D11 native mapping requires GPU staging: surface=%ux%u visible=%dx%d bind=0x%x exact=%d.\n",
+                   (unsigned)desc2d.Width, (unsigned)desc2d.Height,
+                   mapper->dst_params.w, mapper->dst_params.h,
+                   (unsigned)desc2d.BindFlags, mapper->require_exact_extent);
+        for (int i = 0; i < p->num_planes; i++)
+            ra_tex_free(mapper->ra, &mapper->tex[i]);
+        if (mapper_create_copy(mapper) < 0)
+            return -1;
+    }
 
     if (p->copy_tex) {
         if (desc2d.Width < mapper->dst_params.w || desc2d.Height < mapper->dst_params.h) {
@@ -267,21 +332,10 @@ static int mapper_map(struct ra_hwdec_mapper *mapper)
                 .back = 1,
             }), D3D11_COPY_DISCARD);
 
-        // We no longer need the original texture after copying it.
+        // Copy ordered on the same multithread-protected immediate context.
+        // The mapper owns independent shader-resource storage for this role.
+        mapper->transfer = RA_HWDEC_TRANSFER_D3D11_GPU_COPY;
         mp_image_unrefp(&mapper->src);
-    } else {
-        for (int i = 0; i < p->num_planes; i++) {
-            // The video decode texture may include padding, so the size of the
-            // ra_tex needs to be determined by the actual size of the Tex2D
-            bool chroma = i >= 1;
-            int w = desc2d.Width / (chroma ? 2 : 1);
-            int h = desc2d.Height / (chroma ? 2 : 1);
-
-            mapper->tex[i] = ra_d3d11_wrap_tex_video(mapper->ra, tex,
-                w, h, subresource, p->fmt[i]);
-            if (!mapper->tex[i])
-                return -1;
-        }
     }
 
     return 0;

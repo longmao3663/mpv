@@ -2907,6 +2907,17 @@ static const char *decoder_surface_name(const struct mp_image *img)
     return av_get_pix_fmt_name(img->decoder_surface);
 }
 
+static const char *dv_transfer_name(enum dv_transfer_path path)
+{
+    switch (path) {
+    case DV_TRANSFER_GPU_DIRECT: return "gpu-direct";
+    case DV_TRANSFER_GPU_COPY: return "gpu-copy";
+    case DV_TRANSFER_CPU_COPYBACK_UPLOAD: return "cpu-copyback-upload";
+    case DV_TRANSFER_SOFTWARE_UPLOAD: return "software-upload";
+    default: return "unknown";
+    }
+}
+
 static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
                                         int action, void *arg)
 {
@@ -2918,9 +2929,16 @@ static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
     if (valid != M_PROPERTY_VALID)
         return valid;
 
-    struct mp_image *f = vo_get_current_frame(mpctx->video_out);
-    if (!f)
+    struct vo_frame *vf = vo_get_current_vo_frame(mpctx->video_out);
+    struct mp_image *f = vf ? vf->current : NULL;
+    if (!f) {
+        talloc_free(vf);
         return M_PROPERTY_UNAVAILABLE;
+    }
+    struct vo_dv_transfer tr = {0};
+    bool transfer_match = (f->dovi_layered || f->dovi_split_au || f->enhancement_layer) &&
+        vo_control(mpctx->video_out, VOCTRL_GET_DV_TRANSFER, &tr) == VO_TRUE &&
+        tr.frame_id == vf->frame_id && tr.pts == f->pts && tr.au_id == f->dovi_au_id;
 
     const char *pict_types[] = {0, "I", "P", "B"};
     const char *pict_type = f->pict_type >= 1 && f->pict_type <= 3
@@ -2977,6 +2995,10 @@ static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
         {"dolby-vision-mapped-metadata", SUB_PROP_BOOL(mapped_metadata)},
         {"dolby-vision-el-associated", SUB_PROP_BOOL(paired_el)},
         {"dolby-vision-bl-decoder", SUB_PROP_STR(decoder_proof_name(f))},
+        {"dolby-vision-bl-transfer",
+                        SUB_PROP_STR(dv_transfer_name(tr.bl)), .unavailable = !transfer_match},
+        {"dolby-vision-el-transfer",
+                        SUB_PROP_STR(dv_transfer_name(tr.el)), .unavailable = !transfer_match || !paired_el},
         {"dolby-vision-el-decoder",
                         SUB_PROP_STR(decoder_proof_name(f->enhancement_layer)),
                         .unavailable = !paired_el},
@@ -2998,8 +3020,9 @@ static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
         {0}
     };
 
-    talloc_free(f);
-    return m_property_read_sub(props, action, arg);
+    int result = m_property_read_sub(props, action, arg);
+    talloc_free(vf);
+    return result;
 }
 
 static int mp_property_current_window_scale(void *ctx, struct m_property *prop,

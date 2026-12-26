@@ -82,6 +82,8 @@ bool mppl_video_showing_interpolated_frame(struct mppl_video *p);
 void mppl_video_reset(struct mppl_video *p);
 void mppl_video_flush(struct mppl_video *p);
 void mppl_video_perfdata(struct mppl_video *p, struct voctrl_performance_data *perf);
+struct vo_dv_transfer;
+bool mppl_video_get_dv_transfer(struct mppl_video *p, struct vo_dv_transfer *out);
 void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args);
 bool mppl_video_screenshot_exact(struct mppl_video *p);
 

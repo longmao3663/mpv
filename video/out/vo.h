@@ -116,6 +116,7 @@ enum mp_voctrl {
     VOCTRL_SET_HDR210_DIVIDER_X,        // int*
     VOCTRL_GET_HDR210_OUTPUT,           // struct vo_hdr210_output*
     VOCTRL_GET_PEAK_DETECT,             // struct vo_peak_detect*
+    VOCTRL_GET_DV_TRANSFER,              // struct vo_dv_transfer*
     VOCTRL_GET_WINDOWS_DISPLAY,         // struct vo_windows_display*
 
     VOCTRL_UPDATE_RENDER_OPTS,
@@ -233,6 +234,21 @@ struct vo_extra {
     struct encode_lavc_context *encode_lavc_ctx;
     void (*wakeup_cb)(void *ctx);
     void *wakeup_ctx;
+};
+
+// Renderer source-transfer evidence only, never physical Present feedback.
+enum dv_transfer_path {
+    DV_TRANSFER_UNKNOWN = 0,
+    DV_TRANSFER_GPU_DIRECT,
+    DV_TRANSFER_GPU_COPY,
+    DV_TRANSFER_CPU_COPYBACK_UPLOAD,
+    DV_TRANSFER_SOFTWARE_UPLOAD,
+};
+
+struct vo_dv_transfer {
+    uint64_t frame_id, au_id;
+    double pts;
+    enum dv_transfer_path bl, el;
 };
 
 struct vo_frame {

@@ -163,6 +163,7 @@ void ra_hwdec_mapper_unmap(struct ra_hwdec_mapper *mapper)
 
     // Clean up after the image if the mapper didn't already
     mp_image_unrefp(&mapper->src);
+    mapper->transfer = RA_HWDEC_TRANSFER_UNKNOWN;
 }
 
 int ra_hwdec_mapper_map(struct ra_hwdec_mapper *mapper, struct mp_image *img)
