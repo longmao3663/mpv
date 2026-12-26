@@ -35,6 +35,7 @@
 #include <libavutil/avstring.h>
 #include <libavutil/common.h>
 #include <libavutil/dovi_meta.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/timecode.h>
 
 #include "mpv_talloc.h"
@@ -47,6 +48,7 @@
 #include "common/msg_control.h"
 #include "common/stats.h"
 #include "filters/f_decoder_wrapper.h"
+#include "filters/f_output_chain.h"
 #include "command.h"
 #include "osdep/als.h"
 #include "osdep/threads.h"
@@ -2884,6 +2886,27 @@ static struct dv_frame_observation observe_dv_frame(const struct mp_image *img)
     return result;
 }
 
+static const char *decoder_proof_name(const struct mp_image *img)
+{
+    if (img) {
+        switch (img->decoder_proof) {
+        case MP_DEC_PROOF_SOFTWARE: return "software";
+        case MP_DEC_PROOF_D3D11: return "d3d11va";
+        case MP_DEC_PROOF_D3D11_COPY: return "d3d11va-copy";
+        case MP_DEC_PROOF_OTHER_HW: return "hardware-other";
+        default: break;
+        }
+    }
+    return "unknown";
+}
+
+static const char *decoder_surface_name(const struct mp_image *img)
+{
+    if (!img || img->decoder_proof == MP_DEC_PROOF_UNKNOWN)
+        return NULL;
+    return av_get_pix_fmt_name(img->decoder_surface);
+}
+
 static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
                                         int action, void *arg)
 {
@@ -2953,6 +2976,15 @@ static int mp_property_video_frame_info(void *ctx, struct m_property *prop,
                         .unavailable = !paired_el},
         {"dolby-vision-mapped-metadata", SUB_PROP_BOOL(mapped_metadata)},
         {"dolby-vision-el-associated", SUB_PROP_BOOL(paired_el)},
+        {"dolby-vision-bl-decoder", SUB_PROP_STR(decoder_proof_name(f))},
+        {"dolby-vision-el-decoder",
+                        SUB_PROP_STR(decoder_proof_name(f->enhancement_layer)),
+                        .unavailable = !paired_el},
+        {"dolby-vision-bl-decoder-surface", SUB_PROP_STR(decoder_surface_name(f)),
+                        .unavailable = !decoder_surface_name(f)},
+        {"dolby-vision-el-decoder-surface",
+                        SUB_PROP_STR(decoder_surface_name(f->enhancement_layer)),
+                        .unavailable = !paired_el || !decoder_surface_name(f->enhancement_layer)},
         {"dolby-vision-residual-signaled", SUB_PROP_BOOL(source.residual_enabled),
                         .unavailable = !source.residual_known},
         {"dolby-vision-el-type-signaled", SUB_PROP_STR(source.el_type),
@@ -8836,6 +8868,10 @@ void mp_option_run_callback(struct MPContext *mpctx, struct mp_option_callback *
         struct mp_decoder_wrapper *dec = track ? track->dec : NULL;
         if (dec) {
             mp_decoder_wrapper_control(dec, VDCTRL_REINIT, NULL);
+            // EL is a decoder owned by the enhancement pairing filter, not
+            // by current_track. Both must see the same changed hwdec option.
+            if (mpctx->vo_chain)
+                mp_output_chain_reinit_el_hwdec(mpctx->vo_chain->filter);
             // filter chain might not change (which normally triggers this), but
             // hwdec will.
             mp_notify(mpctx, MPV_EVENT_VIDEO_RECONFIG, NULL);

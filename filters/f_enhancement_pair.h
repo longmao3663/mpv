@@ -40,3 +40,6 @@ struct sh_stream;
 // on init failure. The caller should fall back to BL-only rendering.
 struct mp_filter *mp_enhancement_pair_create(struct mp_filter *parent,
                                              struct sh_stream *el_sh);
+
+// Apply updated global hwdec preference to the EL decoder as well as BL.
+void mp_enhancement_pair_reinit_hwdec(struct mp_filter *f);

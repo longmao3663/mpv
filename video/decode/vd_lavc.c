@@ -1347,6 +1347,28 @@ static int decode_frame(struct mp_filter *vd)
 
     ctx->hwdec_fail_count = 0;
 
+    // Decoder selection is only a preference. Prove hardware from the actual
+    // AVFrame and its hardware frames/device context before any download.
+    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(ctx->pic->format);
+    const AVHWFramesContext *hw = ctx->pic->hw_frames_ctx
+        ? (const void *)ctx->pic->hw_frames_ctx->data : NULL;
+    if (hw && hw->device_ctx && desc && (desc->flags & AV_PIX_FMT_FLAG_HWACCEL)
+        && hw->format == ctx->pic->format) {
+        mpi->decoder_surface = hw->sw_format;
+        if (ctx->pic->format == AV_PIX_FMT_D3D11 &&
+            hw->device_ctx->type == AV_HWDEVICE_TYPE_D3D11VA &&
+            ctx->pic->data[0]) {
+            mpi->decoder_proof = ctx->hwdec.copying
+                ? MP_DEC_PROOF_D3D11_COPY : MP_DEC_PROOF_D3D11;
+        } else if (ctx->pic->format != AV_PIX_FMT_D3D11) {
+            mpi->decoder_proof = MP_DEC_PROOF_OTHER_HW;
+        }
+    } else if (!ctx->use_hwdec && !hw && desc &&
+               !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL)) {
+        mpi->decoder_surface = ctx->pic->format;
+        mpi->decoder_proof = MP_DEC_PROOF_SOFTWARE;
+    }
+
     mpi->dolby_vision_profile = ctx->codec->dv_profile;
     mpi->dovi_layered = ctx->codec->dovi_layered;
     mpi->pts = mp_pts_from_av(ctx->pic->pts, &ctx->codec_timebase);

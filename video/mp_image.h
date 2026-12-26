@@ -113,6 +113,16 @@ typedef struct mp_image {
     double dts, pkt_duration;
     double pkt_timebase;
     // Decoder provenance, before timestamp correction/synthesis.
+    // Captured from the original decoded AVFrame, before any copyback or
+    // image conversion. No pointer into a decoder context may escape it.
+    enum {
+        MP_DEC_PROOF_UNKNOWN = 0,
+        MP_DEC_PROOF_SOFTWARE,
+        MP_DEC_PROOF_D3D11,
+        MP_DEC_PROOF_D3D11_COPY,
+        MP_DEC_PROOF_OTHER_HW,
+    } decoder_proof;
+    int decoder_surface; // original FFmpeg pixel format / hardware sw_format
     uint64_t dovi_au_id;
     double dovi_pair_pts;
     bool dovi_pair_pts_valid;

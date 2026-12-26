@@ -448,6 +448,13 @@ void mp_output_chain_set_el_stream(struct mp_output_chain *c,
     relink_filter_list(p);
 }
 
+void mp_output_chain_reinit_el_hwdec(struct mp_output_chain *c)
+{
+    struct chain *p = c->f->priv;
+    if (p->el_pair)
+        mp_enhancement_pair_reinit_hwdec(p->el_pair->f);
+}
+
 void mp_output_chain_set_ao(struct mp_output_chain *c, struct ao *ao)
 {
     struct chain *p = c->f->priv;

@@ -95,3 +95,4 @@ bool mp_output_chain_deinterlace_active(struct mp_output_chain *p);
 struct sh_stream;
 void mp_output_chain_set_el_stream(struct mp_output_chain *p,
                                    struct sh_stream *el_sh);
+void mp_output_chain_reinit_el_hwdec(struct mp_output_chain *p);

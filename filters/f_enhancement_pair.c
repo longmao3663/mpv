@@ -291,6 +291,16 @@ static void pair_reset(struct mp_filter *f)
     p->el_eof = false;
 }
 
+void mp_enhancement_pair_reinit_hwdec(struct mp_filter *f)
+{
+    struct priv *p = f->priv;
+    if (p->el_dec)
+        mp_decoder_wrapper_control(p->el_dec, VDCTRL_REINIT, NULL);
+    // Clear paired queues and the async EL decoder's pending output.
+    // The caller seeks both streams to the same position.
+    mp_filter_reset(f);
+}
+
 static void pair_destroy(struct mp_filter *f)
 {
     struct priv *p = f->priv;

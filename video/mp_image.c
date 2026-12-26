@@ -568,6 +568,8 @@ void mp_image_copy_attributes(struct mp_image *dst, struct mp_image *src)
     dst->dts = src->dts;
     dst->pkt_duration = src->pkt_duration;
     dst->pkt_timebase = src->pkt_timebase;
+    dst->decoder_proof = src->decoder_proof;
+    dst->decoder_surface = src->decoder_surface;
     dst->dovi_au_id = src->dovi_au_id;
     dst->dovi_pair_pts = src->dovi_pair_pts;
     dst->dovi_pair_pts_valid = src->dovi_pair_pts_valid;
