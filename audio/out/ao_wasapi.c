@@ -309,7 +309,13 @@ static int init(struct ao *ao)
 
     state->opt_exclusive |= ao->init_flags & AO_INIT_EXCLUSIVE;
 
-#if !HAVE_UWP
+#if HAVE_UWP
+    if (state->opt_exact_device) {
+        MP_ERR(ao, "Exact WASAPI endpoint selection unavailable under UWP.\n");
+        uninit(ao);
+        return -1;
+    }
+#else
     state->deviceID = wasapi_find_deviceID(ao);
     if (!state->deviceID) {
         uninit(ao);
@@ -348,6 +354,11 @@ static int init(struct ao *ao)
         uninit(ao);
         return -1;
     }
+
+    // The audio thread has completed initialization and independently verified
+    // the IMMDevice ID, including on format-retry paths.
+    if (state->opt_exact_device && state->deviceID)
+        ao->active_device_id = mp_to_utf8(ao, state->deviceID);
 
     MP_DBG(ao, "Init wasapi done\n");
     return 0;
@@ -542,6 +553,7 @@ const struct ao_driver audio_out_wasapi = {
     .priv_size      = sizeof(wasapi_state),
     .options_prefix = "wasapi",
     .options        = (const struct m_option[]) {
+        {"exact-device", OPT_BOOL(opt_exact_device), .flags = UPDATE_AUDIO},
         {"exclusive-buffer", OPT_CHOICE(opt_exclusive_buffer,
             {"default", 0}, {"min", -1}), M_RANGE(1, 2000000)},
         {0}

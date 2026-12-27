@@ -51,6 +51,8 @@ struct ao {
     // from an entry from the list returned by driver->list_devices. If the
     // default device should be used, this is set to NULL.
     char *device;
+    // Actual initialized endpoint ID, never the requested option. AO-owned.
+    char *active_device_id;
 
     // Application name to report to the audio API.
     char *client_name;

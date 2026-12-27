@@ -969,6 +969,27 @@ LPWSTR wasapi_find_deviceID(struct ao *ao)
         goto exit_label;
     }
 
+    // Opt-in: active render endpoint IDs only, never a friendly name, number,
+    // UWP/default endpoint, or an arbitrary replacement after hotplug.
+    struct wasapi_state *state = ao->priv;
+    if (state->opt_exact_device) {
+        bstr_eatstart0(&device, "{0.0.0.00000000}.");
+        if (device.len) {
+            for (UINT i = 0; i < enumerator->count; i++) {
+                d = device_desc_for_num(enumerator, i);
+                if (!d)
+                    goto exit_label;
+                if (bstrcmp(device, bstr0(d->id)) == 0) {
+                    deviceID = select_device(ao->log, d);
+                    goto exit_label;
+                }
+                SAFE_DESTROY(d, talloc_free(d));
+            }
+        }
+        MP_ERR(ao, "Exact WASAPI endpoint absent; refusing fallback.\n");
+        goto exit_label;
+    }
+
     if (!device.len) {
         MP_VERBOSE(ao, "No device specified. Selecting default.\n");
         d = default_device_desc(enumerator);
@@ -1035,6 +1056,21 @@ retry:
     if (state->deviceID) {
         if (!load_device(ao->log, &state->pDevice, state->deviceID))
             return false;
+
+        if (state->opt_exact_device) {
+            LPWSTR actual = NULL;
+            DWORD dev_state = 0;
+            HRESULT id_hr = IMMDevice_GetId(state->pDevice, &actual);
+            HRESULT state_hr = IMMDevice_GetState(state->pDevice, &dev_state);
+            bool matched = SUCCEEDED(id_hr) && actual &&
+                           wcscmp(actual, state->deviceID) == 0 &&
+                           SUCCEEDED(state_hr) && dev_state == DEVICE_STATE_ACTIVE;
+            CoTaskMemFree(actual);
+            if (!matched) {
+                MP_ERR(ao, "Exact WASAPI endpoint identity/state mismatch.\n");
+                return false;
+            }
+        }
 
         MP_DBG(ao, "Activating pAudioClient interface\n");
         hr = IMMDeviceActivator_Activate(state->pDevice, &IID_IAudioClient,

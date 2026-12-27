@@ -90,6 +90,7 @@ typedef struct wasapi_state {
     DWORD vol_hw_support; // is hardware volume supported for exclusive-mode?
 
     // ao options
+    bool opt_exact_device; // Never fall back from an explicit endpoint ID.
     int opt_exclusive;
     int opt_exclusive_buffer; // exclusive mode buffer duration in us
 

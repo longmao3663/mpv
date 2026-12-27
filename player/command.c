@@ -1977,6 +1977,15 @@ static int mp_property_ao(void *ctx, struct m_property *p, int action, void *arg
     return m_property_strdup_ro(action, arg, mpctx->ao ? ao_get_name(mpctx->ao) : NULL);
 }
 
+/// Actual initialized endpoint ID (R); unsupported AOs leave it unavailable.
+static int mp_property_ao_device_id(void *ctx, struct m_property *prop,
+                                   int action, void *arg)
+{
+    MPContext *mpctx = ctx;
+    return m_property_strdup_ro(action, arg,
+                                ao_get_active_device_id(mpctx->ao));
+}
+
 /// Audio delay (RW)
 static int mp_property_audio_delay(void *ctx, struct m_property *prop,
                                    int action, void *arg)
@@ -5126,6 +5135,7 @@ static const struct m_property mp_properties_base[] = {
     {"audio-device", mp_property_audio_device},
     {"audio-device-list", mp_property_audio_devices},
     {"current-ao", mp_property_ao},
+    {"current-audio-device-id", mp_property_ao_device_id},
 
     // Video
     {"video-target-params", mp_property_tgt_imgparams},
@@ -5298,7 +5308,8 @@ static const char *const *const mp_event_property_change[] = {
       "window-id", "track-list", "current-tracks"),
     E(MPV_EVENT_AUDIO_RECONFIG, "audio-format", "audio-codec", "audio-bitrate",
       "samplerate", "channels", "audio", "volume", "volume-gain", "mute",
-      "current-ao", "audio-codec-name", "audio-params", "track-list", "current-tracks",
+      "current-ao", "current-audio-device-id", "audio-codec-name", "audio-params",
+      "track-list", "current-tracks",
       "audio-out-params", "volume-max", "volume-gain-min", "volume-gain-max", "mixer-active"),
     E(MPV_EVENT_SEEK, "seeking", "core-idle", "eof-reached"),
     E(MPV_EVENT_PLAYBACK_RESTART, "seeking", "core-idle", "eof-reached"),

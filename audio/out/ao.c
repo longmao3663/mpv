@@ -445,6 +445,12 @@ const char *ao_get_name(struct ao *ao)
     return ao->driver->name;
 }
 
+const char *ao_get_active_device_id(struct ao *ao)
+{
+    return ao && !(atomic_load(&ao->events_) & AO_EVENT_RELOAD) ?
+           ao->active_device_id : NULL;
+}
+
 const char *ao_get_description(struct ao *ao)
 {
     return ao->driver->description;
