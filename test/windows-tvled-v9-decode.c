@@ -36,7 +36,11 @@ int v9_decode(const char *path,const char *how,ID3D11Device *dev,unsigned count,
     enum v8_decode mode;
     AVFormatContext *f=NULL;AVPacket *p=NULL;AVFrame *b=NULL,*e=NULL;
     struct decoder bl={0},el={0};AVBufferRef *shared=NULL;
+    #ifdef YU_V9_STREAM15
+    struct film_io_limit limit={GetTickCount64()+46000,alive,ctx};
+#else
     struct film_io_limit limit={GetTickCount64()+14000,alive,ctx};
+#endif
     struct film_input in={0};struct film_ledger lb={0},le={0};
     int64_t last=AV_NOPTS_VALUE;unsigned n=0;int ok=0;
     CHECK(v8_parse_decode(how,&mode));
