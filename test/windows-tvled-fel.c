@@ -12,10 +12,12 @@
 #include <libavcodec/bsf.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
-#ifdef TVLED_V8_FEL_ORACLE
+#if defined(TVLED_V8_FEL_ORACLE) || defined(TVLED_V8_DUAL_FILM)
 #include <stdbool.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_d3d11va.h>
+#endif
+#ifdef TVLED_V8_FEL_ORACLE
 static bool v8_hw_copy; // dedicated offline QA executable only
 #endif
 #include <libplacebo/d3d11.h>
@@ -31,11 +33,24 @@ static bool v8_hw_copy; // dedicated offline QA executable only
 #define HR(x) do{HRESULT hr=(x);if(FAILED(hr)){fprintf(stderr,"D3D11 line %d: %08lx\n",__LINE__,(unsigned long)hr);goto done;}}while(0)
 #define RELEASE(type,x) do {if(x){type##_Release(x);x=NULL;}}while(0)
 enum { Q=12 };
-struct decoder { AVCodecContext *dec; AVBSFContext *bsf; AVFrame *q[Q]; unsigned n; };
+struct decoder { AVCodecContext *dec; AVBSFContext *bsf; AVFrame *q[Q]; unsigned n;
+#ifdef TVLED_V8_DUAL_FILM
+    AVBufferRef *device; // borrowed until avcodec_open2; decoder takes its own ref
+#endif
+};
+#ifdef TVLED_V8_DUAL_FILM
+enum v8_decode {V8_SOFT,V8_NATIVE,V8_COPY};
+#endif
 struct snap { uint64_t bl,el,rpu,packet,image; unsigned count; int64_t pts; };
 struct output { pl_d3d11 dx; pl_renderer renderer; struct dvbridge_context *bridge;
     ID3D11ComputeShader *shader; ID3D11DeviceContext *ctx; uint64_t pixels,bits;
     uint64_t epoch,picture;
+#ifdef TVLED_V8_DUAL_FILM
+    enum v8_decode decode;
+    ID3D11Texture2D *stage[2];
+    unsigned uploads[2],downloads[2],gpu_copies[2],gpu_direct[2];
+    bool audit_only; unsigned audit_skip;
+#endif
     void *sink;
     // Called only with the just-reconstructed, CRC-verified same-frame carrier.
     // The sink owns native Present admission. No state commit before its ACK.
@@ -96,13 +111,21 @@ static bool v8_hw_download(AVFrame **fp) {
     av_frame_free(fp);*fp=sw;return true;
 }
 #endif
+#ifdef TVLED_V8_DUAL_FILM
+#include "windows-tvled-v8-dual-film.h"
+#endif
 static bool d_init(struct decoder *d,const AVStream *s,const char *mode) {
-    const AVBitStreamFilter *filter=av_bsf_get_by_name("dovi_split");
-    if(!filter||av_bsf_alloc(filter,&d->bsf)<0||avcodec_parameters_copy(d->bsf->par_in,s->codecpar)<0)return false;
-    d->bsf->time_base_in=s->time_base;
-    if(av_opt_set(d->bsf,"mode",mode,AV_OPT_SEARCH_CHILDREN)<0||av_bsf_init(d->bsf)<0)return false;
-    const AVCodec *codec=avcodec_find_decoder(d->bsf->par_out->codec_id);
-    if(!codec||!(d->dec=avcodec_alloc_context3(codec))||avcodec_parameters_to_context(d->dec,d->bsf->par_out)<0)return false;
+    const AVCodecParameters *par=s->codecpar;
+    // A demuxer-qualified pair of native HEVC tracks is already split.
+    if(mode){
+        const AVBitStreamFilter *filter=av_bsf_get_by_name("dovi_split");
+        if(!filter||av_bsf_alloc(filter,&d->bsf)<0||avcodec_parameters_copy(d->bsf->par_in,par)<0)return false;
+        d->bsf->time_base_in=s->time_base;
+        if(av_opt_set(d->bsf,"mode",mode,AV_OPT_SEARCH_CHILDREN)<0||av_bsf_init(d->bsf)<0)return false;
+        par=d->bsf->par_out;
+    }
+    const AVCodec *codec=avcodec_find_decoder(par->codec_id);
+    if(!codec||!(d->dec=avcodec_alloc_context3(codec))||avcodec_parameters_to_context(d->dec,par)<0)return false;
     d->dec->pkt_timebase=s->time_base;d->dec->thread_count=2;
 #ifdef TVLED_V8_FEL_ORACLE
     if(v8_hw_copy) {
@@ -110,6 +133,13 @@ static bool d_init(struct decoder *d,const AVStream *s,const char *mode) {
         d->dec->get_format=v8_hw_format;
         d->dec->extra_hw_frames=Q;
         if(av_hwdevice_ctx_create(&d->dec->hw_device_ctx,AV_HWDEVICE_TYPE_D3D11VA,NULL,NULL,0)<0)return false;
+    }
+#endif
+#ifdef TVLED_V8_DUAL_FILM
+    if(d->device){
+        d->dec->thread_count=1;d->dec->extra_hw_frames=Q;
+        d->dec->get_format=v8_decode_format;
+        if(!(d->dec->hw_device_ctx=av_buffer_ref(d->device)))return false;
     }
 #endif
     return avcodec_open2(d->dec,codec,NULL)>=0;
@@ -128,6 +158,7 @@ static bool receive(struct decoder *d) {
     }
 }
 static bool feed(struct decoder *d,const AVPacket *pkt){
+    if(!d->bsf)return avcodec_send_packet(d->dec,pkt)>=0&&receive(d);
     AVPacket *p=av_packet_alloc();bool ok=false;if(!p)return false;
     if(pkt && av_packet_ref(p,pkt)<0)goto end;
     if(av_bsf_send_packet(d->bsf,pkt?p:NULL)<0)goto end;
@@ -180,8 +211,13 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
 #ifdef TVLED_V8_FEL_ORACLE
     if(v8_test_top) bl->chroma_location=el->chroma_location=AVCHROMA_LOC_TOPLEFT;
 #endif
+#ifdef TVLED_V8_DUAL_FILM
+    FAIL(!v8_map_layer(o,0,bl,&bi,bt,&bmap));
+    FAIL(!v8_map_layer(o,1,el,&ei,et,&emap));
+#else
     FAIL(!pl_map_avframe_ex(o->dx->gpu,&bi,pl_avframe_params(.frame=bl,.tex=bt)));bmap=true;
     FAIL(!pl_map_avframe_ex(o->dx->gpu,&ei,pl_avframe_params(.frame=el,.tex=et,.map_dovi=false)));emap=true;
+#endif
     bi.enhancement_layer=&ei;
     ID3D11Device *d=o->dx->device;ID3D11DeviceContext *ctx=o->ctx;
     D3D11_TEXTURE2D_DESC td={.Width=w,.Height=h,.MipLevels=1,.ArraySize=1,.Format=DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -227,6 +263,10 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
         FAIL(!o->present(o,pack,w,h,pts,c.count));
         FAIL(!dvbridge_commit(o->bridge,cand));
         FAIL(o->committed && !o->committed(o));
+#ifdef TVLED_V8_DUAL_FILM
+        if(o->audit_only)printf("OFFSCREEN DM=%016" PRIx64 " RPU=%016" PRIx64 " pts=%" PRId64 "\n",out->packet,out->rpu,pts);
+        else
+#endif
         printf("present acknowledged epoch=%" PRIu64 " picture=%" PRIu64 " pts=%" PRId64 " DM=%016" PRIx64 " packets=%u\n",
               o->epoch,o->picture,pts,out->packet,out->count);
         ok=true;goto done;
