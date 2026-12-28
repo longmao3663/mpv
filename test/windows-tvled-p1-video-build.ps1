@@ -3,7 +3,7 @@
 $ErrorActionPreference='Stop'
 $r=(Resolve-Path "$PSScriptRoot/../..").Path
 $q=(Resolve-Path "$r/qa/v9-core15").Path
-$k=(Resolve-Path "$r/../../yu-build/kodi-tvled/Kodi-TVled-YU-reference-source/kodi-tvled-0.1").Path
+$k=(Resolve-Path "$r/kodi-tvled/kodi-tvled-0.1").Path
 $pf=${env:ProgramFiles(x86)};$iw="$pf/Microsoft Visual Studio/Installer/vswhere.exe"
 $i=& $iw -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 $pin=Get-Content -Raw "$r/mpv-winbuild/hdr210/dv-qa/tvled-v9/stream15-build-lock.json"|ConvertFrom-Json

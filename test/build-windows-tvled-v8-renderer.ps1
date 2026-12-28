@@ -100,7 +100,7 @@ try {
         [IO.File]::WriteAllText("$dir/p1-carrier-source.inc",'static const unsigned char source[]={'+($shader -join ',')+'};')
         # Same frozen shaders as Kodi's DvGpuCarrier::DrawFullscreen. Embed at
         # build time so no external shader can be swapped into the signed DLL.
-        $kodiShaders="$r/../kodi-tvled/Kodi-TVled-YU-reference-source/kodi-tvled-0.1/upstream/system/shaders"
+        $kodiShaders="$r/kodi-tvled/kodi-tvled-0.1/upstream/system/shaders"
         $shaderHashes=[ordered]@{
             dovi_fullscreen_vs='9CCB15C58B16F000920060EE097633C8394B8C2CE4BDDBCCA506BBEF1125B3CC'
             dovi_copy_ps='2343FFFA0EC0F08FB0487962A6C7372DE83E6EC96DB48D1E00D7BF6DB48F7055'
