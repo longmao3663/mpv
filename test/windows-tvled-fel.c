@@ -51,6 +51,17 @@ struct output { pl_d3d11 dx; pl_renderer renderer; struct dvbridge_context *brid
     unsigned uploads[2],downloads[2],gpu_copies[2],gpu_direct[2];
     bool audit_only; unsigned audit_skip;
 #endif
+    // A scheduler may retain exactly one candidate until its actual flip.
+    struct dvbridge_candidate *pending;
+#ifdef P1_CB1_ENGINE
+    // Fixed-size master resources are owned by one decoder epoch.
+    ID3D11Texture2D *reconstructed,*pack32;
+    ID3D11ShaderResourceView *reconstructed_view;
+    ID3D11UnorderedAccessView *pack_view;
+    ID3D11Buffer *frame_constants;
+#endif
+    bool defer_commit;
+    double absolute_seconds;
     void *sink;
     // Called only with the just-reconstructed, CRC-verified same-frame carrier.
     // The sink owns native Present admission. No state commit before its ACK.
@@ -140,7 +151,7 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
     FAIL(av_dovi_get_header(md)->disable_residual_flag||dvbridge_dv_is_mel(md));
     int scale=av_dovi_get_header(md)->el_spatial_resampling_filter_flag?2:1;
     FAIL(el->width*scale!=w||el->height*scale!=h);
-    fprintf(stderr,"paired %dx%d + %dx%d PTS=%" PRId64 "\n",w,h,el->width,el->height,pts);
+    if(!o->defer_commit)fprintf(stderr,"paired %dx%d + %dx%d PTS=%" PRId64 "\n",w,h,el->width,el->height,pts);
     struct pl_cb1_dovi_reference ref;
     FAIL(cb1_master_reference_map(&ref,md,m->size,false)==CB1_MASTER_READY);
     FAIL(cb1_master_reference_map(&ref,md,m->size,true)!=CB1_MASTER_READY||!ref.residual);
@@ -158,15 +169,25 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
     ID3D11Device *d=o->dx->device;ID3D11DeviceContext *ctx=o->ctx;
     D3D11_TEXTURE2D_DESC td={.Width=w,.Height=h,.MipLevels=1,.ArraySize=1,.Format=DXGI_FORMAT_R32G32B32A32_FLOAT,
         .SampleDesc={1,0},.Usage=D3D11_USAGE_DEFAULT,.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET};
+#ifdef P1_CB1_ENGINE
+    FAIL(w!=3840||h!=2160||!o->reconstructed);
+    src=o->reconstructed;ID3D11Texture2D_AddRef(src);
+#else
     HR(ID3D11Device_CreateTexture2D(d,&td,NULL,&src));
+#endif
     dest=pl_d3d11_wrap(o->dx->gpu,pl_d3d11_wrap_params(.tex=(ID3D11Resource*)src));
     FAIL(!dest);
-    double t=pts*av_q2d(tb);
+    double t=o->defer_commit ? o->absolute_seconds : pts*av_q2d(tb);
     enum cb1_master_status st=cb1_master_reconstruct(o->renderer,&bi,md,m->size,t,t,dest,NULL,NULL,NULL);
     if(st!=CB1_MASTER_READY)fprintf(stderr,"master=%d\n",st);
     FAIL(st!=CB1_MASTER_READY);
     struct pl_render_errors err=pl_renderer_get_errors(o->renderer);
-    pl_gpu_finish(o->dx->gpu);FAIL(err.errors||err.num_disabled_hooks||pl_gpu_is_failed(o->dx->gpu));
+#ifndef P1_CB1_ENGINE
+    pl_gpu_finish(o->dx->gpu);
+#endif
+    // Master shares the immediate context. The final event query after
+    // Kodi's copy fences reconstruction, packing and copy together.
+    FAIL(err.errors||err.num_disabled_hooks||pl_gpu_is_failed(o->dx->gpu));
     struct dvbridge_geometry g={.source_width=w,.source_height=h,.width=w,.height=h,.target_width=w,.target_height=h};
     cand=dvbridge_prepare_master_source_output(o->bridge,md,m->size,t,g,true,first);
     FAIL(!cand);
@@ -175,12 +196,20 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
     FAIL(!packets||!c.count||c.count>5||w*h<3072u*c.count);
     uint8_t bytes[640];for(unsigned i=0;i<c.count*128;i++){FAIL(packets[i]>255);c.bytes[i]=bytes[i]=packets[i];}
     for(unsigned i=0;i<c.count;i++)FAIL(dvbridge_dv_crc(bytes+128*i,128));
+#ifdef P1_CB1_ENGINE
+    srv=o->reconstructed_view;ID3D11ShaderResourceView_AddRef(srv);
+    pack=o->pack32;ID3D11Texture2D_AddRef(pack);
+    uav=o->pack_view;ID3D11UnorderedAccessView_AddRef(uav);
+    buf=o->frame_constants;ID3D11Buffer_AddRef(buf);
+    ID3D11DeviceContext_UpdateSubresource(ctx,(ID3D11Resource*)buf,0,NULL,&c,0,0);
+#else
     HR(ID3D11Device_CreateShaderResourceView(d,(ID3D11Resource*)src,NULL,&srv));
     td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;td.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
     HR(ID3D11Device_CreateTexture2D(d,&td,NULL,&pack));
     HR(ID3D11Device_CreateUnorderedAccessView(d,(ID3D11Resource*)pack,NULL,&uav));
     D3D11_BUFFER_DESC bd={.ByteWidth=sizeof(c),.Usage=D3D11_USAGE_IMMUTABLE,.BindFlags=D3D11_BIND_CONSTANT_BUFFER};
     D3D11_SUBRESOURCE_DATA sd={.pSysMem=&c};HR(ID3D11Device_CreateBuffer(d,&bd,&sd,&buf));
+#endif
     ID3D11DeviceContext_CSSetShader(ctx,o->shader,NULL,0);
     ID3D11DeviceContext_CSSetShaderResources(ctx,1,1,&srv);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx,0,1,&uav,NULL);
@@ -196,7 +225,13 @@ static bool render_pair(struct output *o,AVFrame *bl,AVFrame *el,AVRational tb,s
         // Any failed Present aborts the whole transaction, including metadata.
         out->pts=pts;out->rpu=fnv(seed,raw->data,raw->size);
         out->packet=fnv(seed,bytes,c.count*128);out->count=c.count;
-        FAIL(!o->present(o,pack,w,h,pts,c.count));
+        FAIL(o->pending || !o->present(o,pack,w,h,pts,c.count));
+        if(o->defer_commit){
+            o->pending=cand;
+            cand=NULL;
+            ok=true;
+            goto done;
+        }
         FAIL(!dvbridge_commit(o->bridge,cand));
         FAIL(o->committed && !o->committed(o));
 #ifdef TVLED_V8_DUAL_FILM
@@ -275,6 +310,7 @@ done:
     RELEASE(ID3D11Texture2D,read);RELEASE(ID3D11Texture2D,rawread);RELEASE(ID3D11Texture2D,pack);RELEASE(ID3D11Texture2D,src);
     return ok;
 }
+#ifndef P1_CB1_ENGINE
 static bool run(struct output *o,const char *path,unsigned epochs,unsigned frames,struct snap *snaps) {
     AVFormatContext *f=NULL;AVPacket *p=NULL;AVFrame *b=NULL,*e=NULL;
     struct decoder bl={0},el={0};bool ok=false;int stream;
@@ -353,3 +389,5 @@ done:if(shader)fclose(shader);free(source);RELEASE(ID3D10Blob,bin);RELEASE(ID3D1
     dvbridge_destroy(o.bridge);pl_renderer_destroy(&o.renderer);RELEASE(ID3D11ComputeShader,o.shader);
     RELEASE(ID3D11DeviceContext,o.ctx);pl_d3d11_destroy(&o.dx);pl_log_destroy(&log);return rc;
 }
+
+#endif // !P1_CB1_ENGINE

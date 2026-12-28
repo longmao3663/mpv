@@ -7,7 +7,11 @@
 // No overlays, sRGB conversions, blend, spatial filtering or dither after pack.
 Texture2D<uint2> codes : register(t0);
 Texture2D<float4> source_domain : register(t1);
+#ifdef KODI_PACKED_UINT
+RWTexture2D<uint> packedBytes : register(u0);
+#else
 RWTexture2D<unorm float4> rgb8 : register(u0);
+#endif
 cbuffer Frame : register(b0) {
     uint width; uint height; uint count; uint reserved;
     // Same order as dvbridge_packets(): one byte per uint32 (not 4 per word).
@@ -24,7 +28,12 @@ void pack(uint2 xy, uint2 v) {
         v.y = (v.y & 4094u) | (data ^ parity);
     }
     uint3 rgb = uint3(v.y >> 4u, v.x >> 4u, ((v.y & 15u) << 4u) | (v.x & 15u));
+#ifdef KODI_PACKED_UINT
+    // Kodi dovi_copy_ps reads 0xAARRGGBB from the R32_UINT view.
+    packedBytes[xy] = 0xff000000u | (rgb.r << 16) | (rgb.g << 8) | rgb.b;
+#else
     rgb8[xy] = float4(rgb, 255u) / 255.0f;
+#endif
 }
 
 [numthreads(16,16,1)]

@@ -12,7 +12,7 @@ configuration is created. Output stays in the existing workspace/qa.
 param(
     [Parameter(Mandatory)][string]$WorkspaceRoot,
     [string]$Gcc='gcc.exe',
-    [switch]$BuildExperimental,
+    [switch]$BuildExperimental,[switch]$P1Master,
     [switch]$RunContracts,
     [ValidatePattern('^[A-Za-z0-9-]{1,48}$')][string]$OutputTag
 )
@@ -94,6 +94,50 @@ try {
     $triple=& $cc -dumpmachine
     if($LASTEXITCODE -ne 0 -or $triple -ne 'x86_64-w64-mingw32'){throw "Expected x64 Windows GCC, got $triple"}
     Write-Output "GCC=$cc version=$(& $cc -dumpfullversion) triple=$triple source SHA256=$srcSha"
+    if($P1Master){
+        $dir=(New-Item -Force -ItemType Directory "$q/v9-core15/master").FullName
+        $shader=[IO.File]::ReadAllBytes("$PSScriptRoot/../video/out/d3d11/tvled_carrier.hlsl")
+        [IO.File]::WriteAllText("$dir/p1-carrier-source.inc",'static const unsigned char source[]={'+($shader -join ',')+'};')
+        # Same frozen shaders as Kodi's DvGpuCarrier::DrawFullscreen. Embed at
+        # build time so no external shader can be swapped into the signed DLL.
+        $kodiShaders="$r/../kodi-tvled/Kodi-TVled-YU-reference-source/kodi-tvled-0.1/upstream/system/shaders"
+        $shaderHashes=[ordered]@{
+            dovi_fullscreen_vs='9CCB15C58B16F000920060EE097633C8394B8C2CE4BDDBCCA506BBEF1125B3CC'
+            dovi_copy_ps='2343FFFA0EC0F08FB0487962A6C7372DE83E6EC96DB48D1E00D7BF6DB48F7055'
+        }
+        $embedded=foreach ($name in $shaderHashes.Keys) {
+            $file="$kodiShaders/$name.hlsl"
+            if((Get-FileHash -LiteralPath $file).Hash -ne $shaderHashes[$name]){throw "Kodi shader mismatch $name"}
+            'static const unsigned char '+$name+'[]={'+([IO.File]::ReadAllBytes($file) -join ',')+'};'
+        }
+        Set-Content -LiteralPath "$dir/p1-kodi-shaders.inc" -Value $embedded -Encoding ascii
+        $argsMaster=@('-std=gnu17','-O3','-shared','-Werror=implicit-function-declaration',"-I$dir")+
+            @($includes|ForEach-Object {'-I'+$_})+@("$PSScriptRoot/windows-tvled-p1-master.c")+$archives+
+            @('-ld3d11','-ld3dcompiler','-ldxgi','-ldxguid','-Wl,--no-insert-timestamp','-o',"$dir/p1-master.dll")
+        & $cc @argsMaster
+        if($LASTEXITCODE){throw 'CB1 Master engine compile failed'}
+        $dllHash=(Get-FileHash "$dir/p1-master.dll").Hash.ToLowerInvariant()
+        $pinned="$dir/p1-master-$dllHash.dll"
+        if(!(Test-Path -LiteralPath $pinned)){[IO.File]::Copy("$dir/p1-master.dll",$pinned)}
+        if((Get-FileHash $pinned).Hash -ne $dllHash){throw 'Master DLL collision'}
+        $pins=foreach($file in "$q/libplacebo-tvled-candidate.dll",$pinned){
+            '{LR"('+ $file.Replace('/','\') +')",'+(Get-Item $file).Length+',"'+(Get-FileHash $file).Hash.ToLowerInvariant()+'"},'
+        }
+        Set-Content "$dir/p1-master-pins.inc" $pins -Encoding ascii
+        if($RunContracts){
+            $testArgs=$argsMaster | Where-Object {$_ -ne '-shared'} | ForEach-Object {
+                $_.Replace('windows-tvled-p1-master.c','windows-tvled-p1-master-test.c').Replace('p1-master.dll','p1-master-test.exe')
+            }
+            & $cc @testArgs
+            if($LASTEXITCODE){throw 'Master QA compile failed'}
+            $env:PATH="$runtime;$q;$env:SystemRoot\System32;$env:SystemRoot"
+            foreach($fixture in 'cb1-p7fel','cb1-p7fel-alt'){
+                & "$dir/p1-master-test.exe" "$q/fixtures/$fixture.mp4"
+                if($LASTEXITCODE){throw "Master QA failed for $fixture ($LASTEXITCODE)"}
+            }
+        }
+        return
+    }
     Build-Target 'contract' @('-DTVLED_V8_CONTRACT_ONLY=1','-DTVLED_V8_GUARDED_RENDERER=0')
     Build-Target 'disarmed' @('-DTVLED_V8_GUARDED_RENDERER=0')
     if($BuildExperimental){Build-Target 'renderer' @('-DTVLED_V8_GUARDED_RENDERER=1','-municode')}
