@@ -1,0 +1,6 @@
+Kodi TV-led integration kit, revision 0.1
+Upstream: dane-9/xbmc-windows-dv, aced1f308b000d6d614442b103107ee533aa7fad.
+The upstream/ tree preserves individual original notices; see its manifest and LICENSES/.
+Adapter, reference ports, tests, and documentation: GPL-2.0-or-later.
+NVAPI SDK is an external optional build dependency, not included in this archive.
+This kit is independent, not an official Kodi, Dolby, or NVIDIA product.

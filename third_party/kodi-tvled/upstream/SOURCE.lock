@@ -1,0 +1,8 @@
+repository=https://github.com/dane-9/xbmc-windows-dv.git
+mirror=https://github.com/longmao3663/xbmc-windows-dv.git
+commit=aced1f308b000d6d614442b103107ee533aa7fad
+git_tree=a82295e60a49afadac175b53e4c25d475f4810c6
+branch=dolby-vision-test
+tag=dv-test-build-4
+license=GPL-2.0-or-later (see LICENSE.md; exceptions per file)
+original_blob_count=63

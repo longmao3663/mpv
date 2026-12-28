@@ -1,0 +1,312 @@
+{
+  "files": [
+    {
+      "bytes": 17988,
+      "git_blob_sha1": "a814663c2b8f64d7706bff48bd6380530690649f",
+      "kind": "notice",
+      "origin_path": "COPYING",
+      "path": "COPYING",
+      "sha256": "8c0e6fe8979268b2509827f052ef1a87d5e203a8ddc12abd7362abac0820cddd"
+    },
+    {
+      "bytes": 433,
+      "git_blob_sha1": "fde0dee177352285cdf6d523b449b614ed38a5fb",
+      "kind": "notice",
+      "origin_path": "NOTICE",
+      "path": "NOTICE",
+      "sha256": "e6e6b4e283a787af9ee0a2efdf46de2aeb8bd96b72a8f5ab9c6745539d25af1a"
+    },
+    {
+      "bytes": 1420,
+      "git_blob_sha1": "bd2d78fe66ef2544c2f83e301237738f869be7ba",
+      "kind": "adapter",
+      "origin_path": "kodi-tvled-0.1/carrier/include/tvled/carrier.hpp",
+      "path": "carrier/include/tvled/carrier.hpp",
+      "sha256": "e0f75496c5b237fa53461c5f60e36edda476f8b2e0309b651d5d53c285aa5941"
+    },
+    {
+      "bytes": 1238,
+      "git_blob_sha1": "7b9a6b0c2dc88beb914264066f2c668a0e7d3c2c",
+      "kind": "adapter",
+      "origin_path": "kodi-tvled-0.1/carrier/include/tvled/prepared.hpp",
+      "path": "carrier/include/tvled/prepared.hpp",
+      "sha256": "bbba7bfd4c843253757ada438374875c6c84d1ba45f7818b55efc0e81a1dc3db"
+    },
+    {
+      "bytes": 985,
+      "git_blob_sha1": "3e0874ca51f5f7f545598b3ce135737388d78b8f",
+      "kind": "adapter",
+      "origin_path": "kodi-tvled-0.1/carrier/include/tvled/renderer.hpp",
+      "path": "carrier/include/tvled/renderer.hpp",
+      "sha256": "fd08f434bc1ad3bad30d67c2b89102eb4fa083f3e2992d1176676481016a3dc0"
+    },
+    {
+      "bytes": 2655,
+      "git_blob_sha1": "4d4e828a2180354a6974af834537d56ec620cb37",
+      "kind": "adapter",
+      "origin_path": "kodi-tvled-0.1/carrier/src/carrier.cpp",
+      "path": "carrier/src/carrier.cpp",
+      "sha256": "0e93ad840ed4eee2aca24fee32ea2c774d6b937b3a8930a3097f2b1b02303924"
+    },
+    {
+      "bytes": 2505,
+      "git_blob_sha1": "1e8b2d093fb45ff828b1e7e4b5f1f315a9313fc3",
+      "kind": "adapter",
+      "origin_path": "kodi-tvled-0.1/carrier/src/packet.cpp",
+      "path": "carrier/src/packet.cpp",
+      "sha256": "a228e857444fc0c2e226db4c5aafd1bba4dabab6812b0a7462634bef01bfe065"
+    },
+    {
+      "bytes": 1585,
+      "git_blob_sha1": "a2cf12fbbbaed650093101e0c333d6cd34c6be60",
+      "kind": "adapter",
+      "origin_path": "kodi-tvled-0.1/carrier/src/prepared.cpp",
+      "path": "carrier/src/prepared.cpp",
+      "sha256": "fbac3a19b97d57c48dce8c3bcb8ddfed0612e25351347db03ca8800745a66d33"
+    },
+    {
+      "bytes": 1866,
+      "git_blob_sha1": "427d9ad345e953cfa22abde56d3f63b2e4433c52",
+      "kind": "adapter",
+      "origin_path": "kodi-tvled-0.1/carrier/src/renderer.cpp",
+      "path": "carrier/src/renderer.cpp",
+      "sha256": "54ebc08cdcf01ec3f22fa081163d4bc4175237e4d0846053a207ea39c547525e"
+    },
+    {
+      "bytes": 3553,
+      "git_blob_sha1": "c4a0e453d4d5018ea11bde9e07122c000ed426f4",
+      "kind": "adapter",
+      "origin_path": "kodi-tvled-0.1/carrier/tests/blob_fixture.hpp",
+      "path": "carrier/tests/blob_fixture.hpp",
+      "sha256": "d182a764ed5d2c511c62ec6edc6de447d5054c8064e79af84ae5a01bd9a52986"
+    },
+    {
+      "bytes": 4239,
+      "git_blob_sha1": "cb36403d4e4da38aa683da6167a9c70729a5e222",
+      "kind": "host",
+      "origin_path": "sample-kodi-hdr42212/generate-hdr-host.py",
+      "path": "sample-kodi-hdr42212/generate-hdr-host.py",
+      "sha256": "b2fb6d93974cd690e383d8ed33e9ae34f44132255406e0af2fadf1d86ee72904"
+    },
+    {
+      "bytes": 48194,
+      "git_blob_sha1": "f6e5fc6321c5647998e2e77897fa9f721c898f45",
+      "kind": "host",
+      "origin_path": "sample-kodi-hdr42212/hdr-wcg-enhanced-main.cpp",
+      "path": "sample-kodi-hdr42212/hdr-wcg-enhanced-main.cpp",
+      "sha256": "857e8f364737a2cb67c4cb7cd35f66812fd7acba5f3cd0b849fff8e39adfed9a"
+    },
+    {
+      "bytes": 13738,
+      "git_blob_sha1": "201988dd78df191100a3d5a503af31e24e81994a",
+      "kind": "host",
+      "origin_path": "sample-kodi-hdr42212/host-rate.hpp",
+      "path": "sample-kodi-hdr42212/host-rate.hpp",
+      "sha256": "60c582674f4066a1695c51f96bbcfa0450556957535a099db7814ee02d9c1f92"
+    },
+    {
+      "bytes": 290,
+      "git_blob_sha1": "a6538c0336ea5e4cbb2b106ee4433d3352dd9309",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/LICENSE.md",
+      "path": "upstream/LICENSE.md",
+      "sha256": "9d2396ef3e091d3b82bc84143e070700412984e8589513570f54e0675d1e8851"
+    },
+    {
+      "bytes": 17988,
+      "git_blob_sha1": "a814663c2b8f64d7706bff48bd6380530690649f",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/LICENSES/GPL-2.0-or-later",
+      "path": "upstream/LICENSES/GPL-2.0-or-later",
+      "sha256": "8c0e6fe8979268b2509827f052ef1a87d5e203a8ddc12abd7362abac0820cddd"
+    },
+    {
+      "bytes": 5107,
+      "git_blob_sha1": "b4f008cc4baf548e0cc53d222dd15824b7148780",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/LICENSES/README.md",
+      "path": "upstream/LICENSES/README.md",
+      "sha256": "0bab288449185e78a19cd23375c7dbd5993518a31914bf7b0eae7d5a1482d1ad"
+    },
+    {
+      "bytes": 344,
+      "git_blob_sha1": "05827f4581b64980e8f66245aee3275991efa92b",
+      "kind": "reference",
+      "origin_path": "kodi-tvled-0.1/upstream/SOURCE.lock",
+      "path": "upstream/SOURCE.lock",
+      "sha256": "e503aab63133e3c768aaddcc546577d953ba03437ed0409a852cbc2fe6d9deb3"
+    },
+    {
+      "bytes": 3743,
+      "git_blob_sha1": "72e114dc53ed1a3970706be0eb6dd0e3bf93e5e9",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_compose_chroma.hlsl",
+      "path": "upstream/system/shaders/dovi_compose_chroma.hlsl",
+      "sha256": "ba8de9adaaf2a130512eefd33b83b6ec36630b9cad0ed7f3231c84d0aa02d4de"
+    },
+    {
+      "bytes": 875,
+      "git_blob_sha1": "297decfeafe8656bdf474d285cd0b987bb90e010",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_compose_luma.hlsl",
+      "path": "upstream/system/shaders/dovi_compose_luma.hlsl",
+      "sha256": "ee0b2a849319653321bba37e5a6815881841febfb85a4f375d82c8e95e62e2e1"
+    },
+    {
+      "bytes": 448,
+      "git_blob_sha1": "20c2127b796adbed9b4e3efff93c995ba795e935",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_copy_ps.hlsl",
+      "path": "upstream/system/shaders/dovi_copy_ps.hlsl",
+      "sha256": "2343fffa0ec0f08fb0487962a6c7372de83e6ec96db48d1e00d7bf6db48f7055"
+    },
+    {
+      "bytes": 1146,
+      "git_blob_sha1": "7320fa6c939e23cc1db5d9cf642f1dcc61b94cfa",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_el_vertical.hlsl",
+      "path": "upstream/system/shaders/dovi_el_vertical.hlsl",
+      "sha256": "fee0fcb807a351eff0c5708f2028ea1beb60448943d7830802c7d0de077a137f"
+    },
+    {
+      "bytes": 344,
+      "git_blob_sha1": "b1325b950519cc3c8732d52db7b9d56fcd5b8ef2",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_fullscreen_vs.hlsl",
+      "path": "upstream/system/shaders/dovi_fullscreen_vs.hlsl",
+      "sha256": "9ccb15c58b16f000920060ee097633c8394b8c2ce4bddbcca506bbef1125b3cc"
+    },
+    {
+      "bytes": 2482,
+      "git_blob_sha1": "e2c0cc6796824a600dffe27005779ee578f7604f",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_gui_ps.hlsl",
+      "path": "upstream/system/shaders/dovi_gui_ps.hlsl",
+      "sha256": "136fbfbe5f4870c7538e6c7202662983be85588e0ed9b3a23fcc02f0a4e71c01"
+    },
+    {
+      "bytes": 2575,
+      "git_blob_sha1": "ced5173ec5754a9915377fd776855a3e4d1d4065",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_pack.hlsl",
+      "path": "upstream/system/shaders/dovi_pack.hlsl",
+      "sha256": "bbf275fd6360c5be4baecafb3c334ffd42132050f37960ace98d57031c28c7d5"
+    },
+    {
+      "bytes": 1441,
+      "git_blob_sha1": "7a1dd9c22185b2df998c276f20fd2e2a030b4279",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_reshape.hlsl",
+      "path": "upstream/system/shaders/dovi_reshape.hlsl",
+      "sha256": "d09a8286a49d7cc6ec99fb2d4574fb42f0cc69ff17540da43599d5df23ed74ef"
+    },
+    {
+      "bytes": 3089,
+      "git_blob_sha1": "5ecc3d4e1fa92b1188405b658f06da7159567421",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_scale.hlsl",
+      "path": "upstream/system/shaders/dovi_scale.hlsl",
+      "sha256": "272c2b9caf534a6b52ce1c4263c355964017020cbc4136bcf519669ae75858df"
+    },
+    {
+      "bytes": 1005,
+      "git_blob_sha1": "81bbb41cc32aea1b56b72b6c170bd4e0fe86c5d8",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_unpack_p010.hlsl",
+      "path": "upstream/system/shaders/dovi_unpack_p010.hlsl",
+      "sha256": "ee2f475b3e51c67ff05e7e3018b69351a2dca59a0a4fbe29eea9d556277f051b"
+    },
+    {
+      "bytes": 2166,
+      "git_blob_sha1": "e73104486937c1c5ba70b8a71a44690e3094523b",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvBlob.h",
+      "path": "upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvBlob.h",
+      "sha256": "8b3d6ca8be3638a54b4af02c859ec87e6fe80a65701006a5dd59841a53e8de95"
+    },
+    {
+      "bytes": 31165,
+      "git_blob_sha1": "a125a1b433978ef4dd7e03988495dfae6a22acb7",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvGpuCarrier.cpp",
+      "path": "upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvGpuCarrier.cpp",
+      "sha256": "a697734b7c6b30064f27d455a4a3367805f89028063f7ce3eff82f01f5bccedc"
+    },
+    {
+      "bytes": 9062,
+      "git_blob_sha1": "63472b955cc2a8c49aa6cf847dd074fc493cba8e",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvGpuCarrier.h",
+      "path": "upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvGpuCarrier.h",
+      "sha256": "cf1886b9805adcf0ae6cc086a8c857796b9b90bdf34b84663087a1b2d8ec20c0"
+    },
+    {
+      "bytes": 11231,
+      "git_blob_sha1": "89e97dc07a692ee598f6fb6dde36e971eaddf823",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvMappingTables.cpp",
+      "path": "upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvMappingTables.cpp",
+      "sha256": "f2b9908875599b6fe7d660ccf71da5f304314e0d16cf28c5deaab8bd40f2b87b"
+    },
+    {
+      "bytes": 3898,
+      "git_blob_sha1": "e4ff4f683249a5eb776eae40775b7f1eb4885971",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvMappingTables.h",
+      "path": "upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvMappingTables.h",
+      "sha256": "3b4d813c7948d90b4ca066135517eebed2f721968edc32271ce758c50cc41091"
+    },
+    {
+      "bytes": 18143,
+      "git_blob_sha1": "ff3f2502d0b634ac7bb5d7f125de013b816b8146",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvRpuTransport.cpp",
+      "path": "upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvRpuTransport.cpp",
+      "sha256": "4d4f24957e378111a57e9ea3530527e42daf748c3a83cf24df25f0881d325c25"
+    },
+    {
+      "bytes": 5318,
+      "git_blob_sha1": "622ae1701705b171473f8fd3ffc2a3b00fd1c68f",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvRpuTransport.h",
+      "path": "upstream/xbmc/cores/VideoPlayer/VideoRenderers/windows/dolby/DvRpuTransport.h",
+      "sha256": "c98de1e04961afbe89830c8b4f63cfc489b4c3e8458e9a9f23bc315108b72b1b"
+    },
+    {
+      "bytes": 6224,
+      "git_blob_sha1": "1360c31c2f44733eea90eb6d4559d7e5ce2356db",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/platform/win32/DisplayUtilsWin32.cpp",
+      "path": "upstream/xbmc/platform/win32/DisplayUtilsWin32.cpp",
+      "sha256": "5318fc4c2e74e8780972d104b3e3a57727c94d32a219303b436a12392d329314"
+    },
+    {
+      "bytes": 50845,
+      "git_blob_sha1": "ca425ea50b05c28cc486e836b927eb3b7f9875a7",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/platform/win32/WIN32Util.cpp",
+      "path": "upstream/xbmc/platform/win32/WIN32Util.cpp",
+      "sha256": "5715b12cb87d095dd2b92faac9a454cac845663235ec7182c9c29ed86bc310bb"
+    },
+    {
+      "bytes": 60310,
+      "git_blob_sha1": "2ca7de16a291dd92aa6a1cb4433dcd42ed942df1",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/rendering/dx/DolbyVisionOutput.cpp",
+      "path": "upstream/xbmc/rendering/dx/DolbyVisionOutput.cpp",
+      "sha256": "da6601c59d0199fcf29207a550660f256abd5f0c4cd4a85f3b189a0ef468bd8a"
+    },
+    {
+      "bytes": 7430,
+      "git_blob_sha1": "c99eb8e9398b1959ee862f904a780bc1b5fba9a0",
+      "kind": "upstream",
+      "origin_path": "kodi-tvled-0.1/upstream/xbmc/rendering/dx/DolbyVisionOutput.h",
+      "path": "upstream/xbmc/rendering/dx/DolbyVisionOutput.h",
+      "sha256": "21d1c94e823fe65cd19633032d3ee81bc82d29e0cdf3b465ae1219220859949a"
+    }
+  ],
+  "reference_commit": "f7ea38387c3958a4a9938b163d6b3074ba0ade60",
+  "schema": 1,
+  "upstream_commit": "aced1f308b000d6d614442b103107ee533aa7fad",
+  "upstream_repository": "https://github.com/dane-9/xbmc-windows-dv.git"
+}

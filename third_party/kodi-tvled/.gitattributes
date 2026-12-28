@@ -1,0 +1,7 @@
+# Preserve frozen bytes across Windows and Linux.
+upstream/** -text
+carrier/** -text
+sample-kodi-hdr42212/** -text
+COPYING -text
+NOTICE -text
+VENDOR-MANIFEST.json -text

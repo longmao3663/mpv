@@ -1,0 +1,21 @@
+
+from pathlib import Path
+import hashlib,sys
+r=Path(sys.argv[1]);host=Path(sys.argv[2]);entry=Path(sys.argv[3]);out=Path(sys.argv[4])
+def check(path,h):
+ data=path.read_bytes();assert hashlib.sha256(data).hexdigest()==h,path;return data
+def sl(raw,a,b):
+ lines=raw.splitlines(keepends=True);return b''.join(lines[a-1:b])
+dv=check(r/'xbmc/rendering/dx/DolbyVisionOutput.cpp','da6601c59d0199fcf29207a550660f256abd5f0c4cd4a85f3b189a0ef468bd8a')
+display=check(r/'xbmc/platform/win32/DisplayUtilsWin32.cpp','5318fc4c2e74e8780972d104b3e3a57727c94d32a219303b436a12392d329314')
+win=check(r/'xbmc/platform/win32/WIN32Util.cpp','5715b12cb87d095dd2b92faac9a454cac845663235ec7182c9c29ed86bc310bb')
+body=b''.join(dv.splitlines(keepends=True)[50:]);assert hashlib.sha256(body).hexdigest()=='7fdea4f99a3eac3da1293ab098dd993728981beb2f5de2933e6116b87717d12e'
+s=host.read_text(encoding='utf8')
+s=s.replace('enum class HDR_STATUS { HDR_UNSUPPORTED,HDR_OFF,HDR_ON };','enum class HDR_STATUS { HDR_UNSUPPORTED,HDR_OFF,HDR_ON,HDR_TOGGLE_FAILED };')
+s=s.replace('class CWIN32Util {public:static HDR_STATUS GetWindowsHDRStatus(){','class CWIN32Util {public:static HDR_STATUS ToggleWindowsHDR();static HDR_STATUS GetWindowsHDRStatus(){')
+s=s.replace('class CLog {public:template<class... T> static void Log(', 'class CLog {public:template<class... T> static void LogF(int l,const char* fmt,T&&...args){Log(l,fmt,std::forward<T>(args)...);} template<class... T> static void Log(')
+s=s.replace('if(!device||!factory||!fixedhost::window||!fixedhost::currentFixedMode())return;', 'if(!device||!factory||!fixedhost::window||!fixedhost::currentFixedMode())return; if(!factory->IsCurrent()){factory.Reset();if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))return;}')
+s=s.replace('d.Stereo=FALSE;d.BufferUsage','const bool hdr=CWIN32Util::GetWindowsHDRStatus()==HDR_STATUS::HDR_ON; if(hdr && !(fixedhost::controller&&fixedhost::controller->UsesCarrierSwapChain()))d.Format=DXGI_FORMAT_R10G10B10A2_UNORM;\n     d.Stereo=FALSE;d.BufferUsage')
+s=s.replace('CreateBackBuffer();\n   }','if(hdr){ComPtr<IDXGISwapChain3> v;if(FAILED(swap.As(&v))||FAILED(v->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020))){swap.Reset();return;}}\n     CreateBackBuffer();\n   }')
+out.write_bytes(s.encode()+b'\n'+"\ninline bool windows24h2OrNewer() {\n // Read current actual Windows build via RtlGetVersion to avoid app-manifest version spoofing.\n using Fn=LONG (WINAPI*)(OSVERSIONINFOW*);\n auto fn=reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L\"ntdll.dll\"),\"RtlGetVersion\"));\n OSVERSIONINFOW v{};v.dwOSVersionInfoSize=sizeof v;\n return fn&&fn(&v)==0&&(v.dwMajorVersion>10||(v.dwMajorVersion==10&&v.dwBuildNumber>=26100));\n}\nclass CSysInfo {public:enum Version {WindowsVersionWin11_24H2}; static bool IsWindowsVersionAtLeast(Version){return windows24h2OrNewer();}};\nclass CDisplayUtilsWin32 {\npublic:\n struct DisplayConfigId{LUID adapterId{};UINT32 id{};};\n static std::wstring GetCurrentDisplayName(){\n   if(!fixedhost::bound)return {};\n   if(fixedhost::window){\n      MONITORINFOEXW mi{};mi.cbSize=sizeof mi;\n      if(!GetMonitorInfoW(MonitorFromWindow(fixedhost::window,MONITOR_DEFAULTTOPRIMARY),&mi)||_wcsicmp(mi.szDevice,fixedhost::gdi.c_str()))return {};\n   }\n   DISPLAYCONFIG_PATH_INFO p{};DISPLAYCONFIG_MODE_INFO m{};\n   if(!fixedhost::ownedPath(p,m))return {};\n   return fixedhost::gdi;\n }\n static std::optional<DisplayConfigId> GetDisplayTargetId(const std::wstring& name){\n   DISPLAYCONFIG_PATH_INFO p{};DISPLAYCONFIG_MODE_INFO m{};\n   if(_wcsicmp(name.c_str(),fixedhost::gdi.c_str())||!fixedhost::ownedPath(p,m))return {};\n   return DisplayConfigId{p.targetInfo.adapterId,p.targetInfo.id};\n }\n static HDR_STATUS GetDisplayHDRStatus(const DisplayConfigId&);\n static HDR_STATUS SetDisplayHDRStatus(const DisplayConfigId&,bool);\n};\n".encode()+b'\n#line 87 "Original-Kodi-DisplayUtilsWin32.cpp"\n'+sl(display,87,187)+b'\n#line 1227 "Original-Kodi-WIN32Util.cpp"\n'+sl(win,1227,1307)+b'\n#line 51 "Original-Kodi-DolbyVisionOutput.cpp"\n'+body+b'\n#line 1 "hdr-start-main.cpp"\n'+entry.read_bytes())
+print('Unmodified 1660-line DolbyVisionOutput body, exact DisplayUtils HDR set/get and WIN32Util desktop ToggleWindowsHDR source')
