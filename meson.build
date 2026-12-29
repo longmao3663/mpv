@@ -2002,6 +2002,23 @@ libmpv = library('mpv', sources, dependencies: dependencies, gnu_symbol_visibili
                  build_by_default: get_option('libmpv'))
 
 
+# The P1 owner process must not load the standard libmpv-2.dll. Build an
+# independently named PE from the same configured-source objects, not a
+# renamed/copied archive or a second configuration with different ABI.
+# No physical output authorization or app release intent is conferred.
+if get_option('windows-p1-audio')
+    if not win32 or not get_option('libmpv') or get_option('default_library') != 'shared'
+        error('windows-p1-audio requires a Windows shared libmpv build')
+    endif
+    shared_library('mpv-p1-audio', objects: libmpv.extract_all_objects(recursive: true),
+                   dependencies: dependencies,
+                   include_directories: incdir_public,
+                   link_args: cc.get_supported_link_arguments(['-Wl,-Bsymbolic']),
+                   name_prefix: 'lib', name_suffix: 'dll', link_language: 'c',
+                   install: false, build_by_default: true)
+endif
+
+
 if get_option('libmpv')
     pkg = import('pkgconfig')
     pkg.generate(libmpv, version: client_api_version,

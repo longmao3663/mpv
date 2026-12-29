@@ -2,6 +2,8 @@
 option('gpl', type: 'boolean', value: true, description: 'GPL (version 2 or later) build')
 option('cplayer', type: 'boolean', value: true, description: 'mpv CLI player')
 option('libmpv', type: 'boolean', value: true, description: 'libmpv library')
+option('windows-p1-audio', type: 'boolean', value: false,
+       description: 'build separate same-source Windows P1 audio client DLL (experimental)')
 option('build-date', type: 'boolean', value: true, description: 'include compile timestamp in binary')
 option('tests', type: 'boolean', value: false, description: 'meson unit tests')
 option('fuzzers', type: 'boolean', value: false, description: 'fuzzer binaries')
