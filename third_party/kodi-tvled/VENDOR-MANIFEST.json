@@ -1,22 +1,6 @@
 {
   "files": [
     {
-      "bytes": 17988,
-      "git_blob_sha1": "a814663c2b8f64d7706bff48bd6380530690649f",
-      "kind": "notice",
-      "origin_path": "COPYING",
-      "path": "COPYING",
-      "sha256": "8c0e6fe8979268b2509827f052ef1a87d5e203a8ddc12abd7362abac0820cddd"
-    },
-    {
-      "bytes": 433,
-      "git_blob_sha1": "fde0dee177352285cdf6d523b449b614ed38a5fb",
-      "kind": "notice",
-      "origin_path": "NOTICE",
-      "path": "NOTICE",
-      "sha256": "e6e6b4e283a787af9ee0a2efdf46de2aeb8bd96b72a8f5ab9c6745539d25af1a"
-    },
-    {
       "bytes": 1420,
       "git_blob_sha1": "bd2d78fe66ef2544c2f83e301237738f869be7ba",
       "kind": "adapter",
@@ -79,6 +63,22 @@
       "origin_path": "kodi-tvled-0.1/carrier/tests/blob_fixture.hpp",
       "path": "carrier/tests/blob_fixture.hpp",
       "sha256": "d182a764ed5d2c511c62ec6edc6de447d5054c8064e79af84ae5a01bd9a52986"
+    },
+    {
+      "bytes": 17988,
+      "git_blob_sha1": "a814663c2b8f64d7706bff48bd6380530690649f",
+      "kind": "notice",
+      "origin_path": "COPYING",
+      "path": "COPYING",
+      "sha256": "8c0e6fe8979268b2509827f052ef1a87d5e203a8ddc12abd7362abac0820cddd"
+    },
+    {
+      "bytes": 433,
+      "git_blob_sha1": "fde0dee177352285cdf6d523b449b614ed38a5fb",
+      "kind": "notice",
+      "origin_path": "NOTICE",
+      "path": "NOTICE",
+      "sha256": "e6e6b4e283a787af9ee0a2efdf46de2aeb8bd96b72a8f5ab9c6745539d25af1a"
     },
     {
       "bytes": 4239,
@@ -159,6 +159,16 @@
       "origin_path": "kodi-tvled-0.1/upstream/system/shaders/dovi_copy_ps.hlsl",
       "path": "upstream/system/shaders/dovi_copy_ps.hlsl",
       "sha256": "2343fffa0ec0f08fb0487962a6c7372de83e6ec96db48d1e00d7bf6db48f7055"
+    },
+    {
+      "bytes": 793,
+      "git_blob_sha1": "963a66e6d8908b039dd849fae486159417701b8c",
+      "kind": "upstream",
+      "origin_commit": "aced1f308b000d6d614442b103107ee533aa7fad",
+      "origin_path": "system/shaders/dovi_el_horizontal.hlsl",
+      "origin_repo": "dane-9/xbmc-windows-dv",
+      "path": "upstream/system/shaders/dovi_el_horizontal.hlsl",
+      "sha256": "a0afcfd416268c82f8d6e4dfe9ab719d3cbc090eccd9600d28ba3b1eb48009f3"
     },
     {
       "bytes": 1146,
