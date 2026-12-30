@@ -110,8 +110,18 @@ static bool preserve_native_dovi(const struct mp_image *in)
         has_dovi = type == AV_FRAME_DATA_DOVI_METADATA ||
                    type == AV_FRAME_DATA_DOVI_RPU_BUFFER;
     }
-    return hdr210_dovi_native_required(in->dolby_vision_profile, has_dovi,
-                                       in->enhancement_layer != NULL, in->dovi_layered);
+    bool track_declared_dovi = (in->dolby_vision_profile != 0) ||
+                               in->dovi_el_expected || in->dovi_layered;
+    bool segment_dovi_protected = in->dovi_layered || in->dovi_el_expected ||
+                                  in->dolby_vision_profile == 7 ||
+                                  in->dolby_vision_profile == 8;
+    return hdr210_dovi_native_required_ctx(in->dolby_vision_profile,
+                                           track_declared_dovi,
+                                           in->dolby_vision_profile,
+                                           segment_dovi_protected,
+                                           has_dovi,
+                                           in->enhancement_layer != NULL,
+                                           in->dovi_layered);
 }
 
 static void native_dovi_clear_metadata(struct mp_image *out)

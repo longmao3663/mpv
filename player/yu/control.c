@@ -43,6 +43,8 @@ static const char *const kSupportedCaps[] = {
     "guardian_mock_v1",
     "native_ui_4k_v1",
     "disc_nav_v1",
+    "dv_video_state_v1",
+    "cinema_audio_v1",
     NULL
 };
 
@@ -500,13 +502,29 @@ static int handle_set_preferences(struct MPContext *mpctx,
     if (dv)
         snprintf(yu->dv_mode, sizeof(yu->dv_mode), "%s", dv);
     get_bool_field(payload, "audio_passthrough", &yu->audio_passthrough);
+    yu->audio_intent.passthrough_enabled = yu->audio_passthrough;
+    struct mpv_node *fmts = node_map_get((struct mpv_node *)payload, "audio_passthrough_formats");
+    if (fmts && fmts->format == MPV_FORMAT_NODE_ARRAY && fmts->u.list) {
+        uint32_t mask = 0;
+        for (int i = 0; i < fmts->u.list->num; i++) {
+            struct mpv_node *el = &fmts->u.list->values[i];
+            if (el->format == MPV_FORMAT_STRING)
+                mask |= yu_audio_format_bit(el->u.string);
+        }
+        yu->audio_intent.allowed_formats_mask = mask;
+    }
     const char *dev = get_str_field(payload, "audio_output_device");
-    if (dev)
+    if (dev) {
         snprintf(yu->audio_output_device, sizeof(yu->audio_output_device), "%s", dev);
+        snprintf(yu->audio_intent.device_preference,
+                 sizeof(yu->audio_intent.device_preference), "%s", dev);
+    }
     const char *dm = get_str_field(payload, "decode_mode");
     if (dm)
         snprintf(yu->decode_mode, sizeof(yu->decode_mode), "%s", dm);
 
+    yu_session_refresh_video_route(mpctx);
+    yu_session_refresh_audio_state(mpctx, mpctx->opts ? mpctx->opts->pause : false);
     yu_session_bump_revision(mpctx);
 
     struct mpv_node res = {0};
@@ -552,7 +570,9 @@ static int handle_set_output_intent(struct MPContext *mpctx,
     get_int_field(payload, "geometry_revision", &yu->geometry_revision);
     get_double_field(payload, "dpi_scale", &yu->dpi_scale);
 
-    // P1: intent only — never changes physical display directly.
+    // Q16: tv_led_preferred never overwrites ordinary dv_mode.
+    yu_session_refresh_video_route(mpctx);
+    // P1/P4CD: intent only — never changes physical display directly.
     yu_session_bump_revision(mpctx);
 
     struct mpv_node res = {0};
@@ -1260,6 +1280,313 @@ static int handle_disc_list_titles(struct MPContext *mpctx,
     return MPV_ERROR_SUCCESS;
 }
 
+static int handle_get_video_param_catalog(struct MPContext *mpctx,
+                                          const char *session_id,
+                                          const char *operation_id,
+                                          const struct mpv_node *payload,
+                                          struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    const char *tier_filter = (payload && payload->format == MPV_FORMAT_NODE_MAP)
+        ? get_str_field(payload, "tier") : NULL;
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_int64(&res, "schema", 1);
+    struct mpv_node *arr = node_map_add(&res, "params", MPV_FORMAT_NODE_ARRAY);
+
+    size_t total = dv_param_catalog_count();
+    int64_t emitted = 0;
+    for (size_t i = 0; i < total; i++) {
+        const struct dv_param_spec *spec = dv_param_catalog_get(i);
+        const char *tier_name = dv_param_tier_name(spec->tier);
+        if (tier_filter && tier_filter[0] && strcmp(tier_filter, tier_name) != 0)
+            continue;
+
+        struct mpv_node *item = node_array_add(arr, MPV_FORMAT_NODE_MAP);
+        node_map_add_string(item, "key", spec->key);
+        node_map_add_string(item, "group", dv_param_group_name(spec->group));
+        node_map_add_string(item, "tier", tier_name);
+        node_map_add_string(item, "type", dv_param_type_name(spec->type));
+        node_map_add_string(item, "apply_timing", dv_apply_timing_name(spec->apply_timing));
+
+        if (spec->type == DV_PTYPE_CHOICE) {
+            struct mpv_node *choices = node_map_add(item, "values", MPV_FORMAT_NODE_ARRAY);
+            for (int c = 0; c < spec->num_choices; c++) {
+                struct mpv_node *el = node_array_add(choices, MPV_FORMAT_NONE);
+                el->format = MPV_FORMAT_STRING;
+                el->u.string = talloc_strdup(choices->u.list, spec->choices[c]);
+            }
+            node_map_add_string(item, "default", spec->default_str ? spec->default_str : "");
+        } else if (spec->type == DV_PTYPE_BOOL) {
+            node_map_add_flag(item, "default", spec->default_bool);
+        } else if (spec->type == DV_PTYPE_INT) {
+            node_map_add_int64(item, "min", (int64_t)spec->min_val);
+            node_map_add_int64(item, "max", (int64_t)spec->max_val);
+            node_map_add_int64(item, "default", spec->default_int);
+        } else if (spec->type == DV_PTYPE_FLOAT) {
+            node_map_add_double(item, "min", spec->min_val);
+            node_map_add_double(item, "max", spec->max_val);
+            node_map_add_double(item, "default", spec->default_float);
+        }
+
+        if (spec->depends_on)
+            node_map_add_string(item, "depends_on", spec->depends_on);
+        else
+            node_map_add(item, "depends_on", MPV_FORMAT_NONE);
+
+        if (spec->excludes)
+            node_map_add_string(item, "excludes", spec->excludes);
+        else
+            node_map_add(item, "excludes", MPV_FORMAT_NONE);
+
+        emitted++;
+    }
+
+    node_map_add_int64(&res, "count", emitted);
+    node_map_add_int64(&res, "param_revision", (int64_t)yu->video_params.revision);
+    init_envelope(out_result, true, "completed", "OK", "",
+                  session_id, operation_id,
+                  yu->timeline_epoch, yu->output_epoch, yu->revision, false, &res);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_set_video_params(struct MPContext *mpctx,
+                                   const char *session_id,
+                                   const char *operation_id,
+                                   const char *digest,
+                                   const struct mpv_node *payload,
+                                   struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = { "params", NULL };
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, NULL, 0)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "set-video-params requires { params: { ... } }", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    struct mpv_node *params = node_map_get((struct mpv_node *)payload, "params");
+    if (!params || params->format != MPV_FORMAT_NODE_MAP || !params->u.list) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "set-video-params requires object field 'params'", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    void *tmp = talloc_new(NULL);
+    size_t n = (size_t)params->u.list->num;
+    struct dv_param_update_item *items = n > 0
+        ? talloc_zero_array(tmp, struct dv_param_update_item, n) : NULL;
+
+    for (size_t i = 0; i < n; i++) {
+        const char *k = params->u.list->keys[i];
+        struct mpv_node *v = &params->u.list->values[i];
+        items[i].key = k;
+        if (v->format == MPV_FORMAT_STRING && v->u.string) {
+            items[i].value.type = DV_PTYPE_CHOICE;
+            snprintf(items[i].value.str_val, sizeof(items[i].value.str_val),
+                     "%s", v->u.string);
+        } else if (v->format == MPV_FORMAT_FLAG) {
+            items[i].value.type = DV_PTYPE_BOOL;
+            items[i].value.bool_val = v->u.flag;
+        } else if (v->format == MPV_FORMAT_INT64) {
+            int idx = dv_param_catalog_find(k);
+            if (idx >= 0 && dv_param_catalog_get((size_t)idx)->type == DV_PTYPE_FLOAT) {
+                items[i].value.type = DV_PTYPE_FLOAT;
+                items[i].value.float_val = (double)v->u.int64;
+            } else {
+                items[i].value.type = DV_PTYPE_INT;
+                items[i].value.int_val = v->u.int64;
+            }
+        } else if (v->format == MPV_FORMAT_DOUBLE) {
+            items[i].value.type = DV_PTYPE_FLOAT;
+            items[i].value.float_val = v->u.double_;
+        } else {
+            struct mpv_node err_res = {0};
+            node_init(&err_res, MPV_FORMAT_NODE_MAP, NULL);
+            node_map_add_flag(&err_res, "rolled_back", true);
+            node_map_add_int64(&err_res, "accepted_param_revision", (int64_t)yu->video_params.revision);
+            node_map_add_string(&err_res, "error_key", k ? k : "");
+            node_map_add_string(&err_res, "error_reason", "unsupported_value_type");
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "unsupported parameter value type; batch rolled back",
+                             &err_res, true);
+            talloc_free(err_res.u.list);
+            talloc_free(tmp);
+            return MPV_ERROR_SUCCESS;
+        }
+    }
+
+    struct dv_param_apply_result ares = dv_param_state_apply_batch(&yu->video_params, items, n);
+    talloc_free(tmp);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_flag(&res, "rolled_back", ares.rolled_back);
+    node_map_add_int64(&res, "accepted_param_revision", (int64_t)ares.accepted_revision);
+
+    if (!ares.ok) {
+        node_map_add_string(&res, "error_key", ares.error_key ? ares.error_key : "");
+        node_map_add_string(&res, "error_reason", ares.error_reason ? ares.error_reason : "invalid_params");
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         ares.error_reason ? ares.error_reason : "video param validation failed",
+                         &res, true);
+        talloc_free(res.u.list);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    node_map_add_string(&res, "apply_timing", dv_apply_timing_name(ares.apply_timing));
+    struct mpv_node *applied = node_map_add(&res, "applied_keys", MPV_FORMAT_NODE_ARRAY);
+    for (size_t i = 0; i < n; i++) {
+        struct mpv_node *el = node_array_add(applied, MPV_FORMAT_NONE);
+        el->format = MPV_FORMAT_STRING;
+        el->u.string = talloc_strdup(applied->u.list, params->u.list->keys[i]);
+    }
+
+    yu_session_refresh_video_route(mpctx);
+    yu_session_bump_revision(mpctx);
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_set_audio_intent(struct MPContext *mpctx,
+                                   const char *session_id,
+                                   const char *operation_id,
+                                   const char *digest,
+                                   const struct mpv_node *payload,
+                                   struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = {
+        "preference_revision", "passthrough_enabled", "passthrough_formats",
+        "device_preference", "volume", "mute", "delay_ms",
+        "simulate_endpoint_reject", "simulate_codec",
+        "simulate_endpoint_id", "simulate_endpoint_version", NULL
+    };
+    char bad_key[128] = {0};
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, bad_key, sizeof(bad_key))) {
+        char msg[192];
+        snprintf(msg, sizeof(msg), "invalid field in set-audio-intent: %s",
+                 bad_key[0] ? bad_key : "<invalid payload>");
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST", msg, NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int64_t new_rev = yu->audio_intent.preference_revision;
+    if (get_int_field(payload, "preference_revision", &new_rev)) {
+        if (new_rev < yu->audio_intent.preference_revision) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_PREFERENCE_CONFLICT",
+                             "stale audio preference_revision", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+        yu->audio_intent.preference_revision = new_rev;
+    }
+
+    get_bool_field(payload, "passthrough_enabled", &yu->audio_intent.passthrough_enabled);
+    yu->audio_passthrough = yu->audio_intent.passthrough_enabled;
+
+    struct mpv_node *fmts = node_map_get((struct mpv_node *)payload, "passthrough_formats");
+    if (fmts) {
+        if (fmts->format != MPV_FORMAT_NODE_ARRAY || !fmts->u.list) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "passthrough_formats must be an array of codec names", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+        uint32_t mask = 0;
+        for (int i = 0; i < fmts->u.list->num; i++) {
+            struct mpv_node *el = &fmts->u.list->values[i];
+            if (el->format != MPV_FORMAT_STRING || !yu_audio_format_bit(el->u.string)) {
+                record_and_reply(yu, out_result, session_id, operation_id, digest,
+                                 false, "rejected", "ERR_INVALID_REQUEST",
+                                 "unknown codec in passthrough_formats", NULL, true);
+                return MPV_ERROR_SUCCESS;
+            }
+            mask |= yu_audio_format_bit(el->u.string);
+        }
+        yu->audio_intent.allowed_formats_mask = mask;
+    }
+
+    const char *dev = get_str_field(payload, "device_preference");
+    if (dev) {
+        snprintf(yu->audio_intent.device_preference,
+                 sizeof(yu->audio_intent.device_preference), "%s", dev);
+        snprintf(yu->audio_output_device, sizeof(yu->audio_output_device), "%s", dev);
+    }
+    get_double_field(payload, "volume", &yu->audio_intent.volume);
+    get_bool_field(payload, "mute", &yu->audio_intent.mute);
+    get_int_field(payload, "delay_ms", &yu->audio_intent.delay_ms);
+
+    /* Optional QA endpoint simulation (never overwrites user intent). */
+    bool sim_reject = false;
+    if (get_bool_field(payload, "simulate_endpoint_reject", &sim_reject))
+        yu->audio_endpoint.reject_current_attempt = sim_reject;
+    else
+        yu->audio_endpoint.reject_current_attempt = false;
+
+    const char *sim_codec = get_str_field(payload, "simulate_codec");
+    if (sim_codec)
+        yu->audio_codec = yu_audio_parse_codec(sim_codec);
+
+    const char *sim_ep = get_str_field(payload, "simulate_endpoint_id");
+    if (sim_ep)
+        snprintf(yu->audio_endpoint.endpoint_id,
+                 sizeof(yu->audio_endpoint.endpoint_id), "%s", sim_ep);
+
+    int64_t sim_ep_ver = 0;
+    if (get_int_field(payload, "simulate_endpoint_version", &sim_ep_ver) && sim_ep_ver >= 0)
+        yu->audio_endpoint.endpoint_version = (uint64_t)sim_ep_ver;
+
+    yu_session_refresh_audio_state(mpctx, mpctx->opts ? mpctx->opts->pause : false);
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_int64(&res, "audio_epoch", (int64_t)yu->audio_epoch);
+    node_map_add_flag(&res, "passthrough_requested", yu->audio_intent.passthrough_enabled);
+    node_map_add_flag(&res, "passthrough_active", yu->audio_receipt.passthrough_active);
+    node_map_add_flag(&res, "retry_suppressed", yu->audio_receipt.retry_suppressed);
+    node_map_add_flag(&res, "volume_controllable", yu->audio_receipt.volume_controllable);
+    node_map_add_string(&res, "rebuild_stage",
+                        yu_audio_rebuild_stage_name(yu->audio_receipt.rebuild_stage));
+    if (yu->audio_receipt.fallback_reason)
+        node_map_add_string(&res, "fallback_reason", yu->audio_receipt.fallback_reason);
+    else
+        node_map_add(&res, "fallback_reason", MPV_FORMAT_NONE);
+
+    struct mpv_node *allowed = node_map_add(&res, "passthrough_formats_allowed", MPV_FORMAT_NODE_ARRAY);
+    static const struct { uint32_t bit; const char *name; } kFmtList[] = {
+        { YU_AUDIO_FMT_AC3, "ac3" },
+        { YU_AUDIO_FMT_EAC3, "eac3" },
+        { YU_AUDIO_FMT_DTS, "dts" },
+        { YU_AUDIO_FMT_DTS_HD, "dts-hd" },
+        { YU_AUDIO_FMT_TRUEHD, "truehd" },
+    };
+    for (size_t i = 0; i < sizeof(kFmtList) / sizeof(kFmtList[0]); i++) {
+        if (yu->audio_intent.allowed_formats_mask & kFmtList[i].bit) {
+            struct mpv_node *el = node_array_add(allowed, MPV_FORMAT_NONE);
+            el->format = MPV_FORMAT_STRING;
+            el->u.string = talloc_strdup(allowed->u.list, kFmtList[i].name);
+        }
+    }
+
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
 int yu_control_execute(struct MPContext *mpctx,
                        const struct mpv_node *req,
                        struct mpv_node *out_result)
@@ -1304,7 +1631,8 @@ int yu_control_execute(struct MPContext *mpctx,
 
     bool is_read_only = (strcmp(action, "get-snapshot") == 0 ||
                          strcmp(action, "get-semantics") == 0 ||
-                         strcmp(action, "disc-list-titles") == 0);
+                         strcmp(action, "disc-list-titles") == 0 ||
+                         strcmp(action, "get-video-param-catalog") == 0);
     bool is_handshake = (strcmp(action, "handshake") == 0);
     bool is_begin_close = (strcmp(action, "begin-close") == 0);
 
@@ -1392,6 +1720,12 @@ int yu_control_execute(struct MPContext *mpctx,
         rc = handle_disc_menu_failure_choice(mpctx, session_id, operation_id, digest, payload, out_result);
     } else if (strcmp(action, "disc-list-titles") == 0) {
         rc = handle_disc_list_titles(mpctx, session_id, operation_id, out_result);
+    } else if (strcmp(action, "get-video-param-catalog") == 0) {
+        rc = handle_get_video_param_catalog(mpctx, session_id, operation_id, payload, out_result);
+    } else if (strcmp(action, "set-video-params") == 0) {
+        rc = handle_set_video_params(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "set-audio-intent") == 0) {
+        rc = handle_set_audio_intent(mpctx, session_id, operation_id, digest, payload, out_result);
     } else if (is_read_only) {
         rc = handle_get_snapshot(mpctx, session_id, operation_id, payload, out_result);
     } else if (strcmp(action, "set-business-data") == 0) {

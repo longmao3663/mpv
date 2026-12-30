@@ -311,6 +311,23 @@ static char *json_execute_command(struct mpv_handle *client, void *ta_parent,
                 !yu_worker_prop_writable(cmd_node->u.list->values[1].u.string)) {
                 return yu_worker_error_reply(ta_parent, reqid_node, "ERR_COMMAND_FORBIDDEN");
             }
+            // P4CD security hardening: `edition` may ONLY be cleared in Worker mode.
+            if (strcmp(cmd_node->u.list->values[1].u.string, "edition") == 0) {
+                mpv_node *val = &cmd_node->u.list->values[2];
+                bool allow_clear =
+                    (val->format == MPV_FORMAT_STRING && val->u.string &&
+                     (strcmp(val->u.string, "auto") == 0 ||
+                      val->u.string[0] == '\0')) ||
+                    (val->format == MPV_FORMAT_INT64 && val->u.int64 == -1);
+                if (!allow_clear) {
+                    return yu_worker_error_reply(ta_parent, reqid_node, "ERR_COMMAND_FORBIDDEN");
+                }
+                if (val->format != MPV_FORMAT_STRING || strcmp(val->u.string, "auto") != 0) {
+                    mp_client_yu_clear_edition(client);
+                    rc = MPV_ERROR_SUCCESS;
+                    goto error;
+                }
+            }
         } else if (strcmp(cmd, "get_property") == 0) {
             if (cmd_node->u.list->num != 2 ||
                 cmd_node->u.list->values[1].format != MPV_FORMAT_STRING ||
@@ -329,6 +346,9 @@ static char *json_execute_command(struct mpv_handle *client, void *ta_parent,
                 return yu_worker_error_reply(ta_parent, reqid_node, "ERR_CLOSING");
             if (!mp_client_yu_handshake_done(client))
                 return yu_worker_error_reply(ta_parent, reqid_node, "ERR_HANDSHAKE_REQUIRED");
+            // P4CD security hardening: forbid loadfile args[3] (per-file options injection).
+            if (cmd_node->u.list->num >= 4)
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_COMMAND_FORBIDDEN");
             if (cmd_node->u.list->num < 2 ||
                 cmd_node->u.list->values[1].format != MPV_FORMAT_STRING ||
                 !mp_client_yu_validate_loadfile_path(client, cmd_node->u.list->values[1].u.string)) {

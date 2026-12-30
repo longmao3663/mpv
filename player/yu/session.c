@@ -181,7 +181,39 @@ int yu_session_init(struct MPContext *mpctx)
     yu->disc_clip_index = -1;
     yu->disc_chapter = -1;
 
+    // P4C video defaults (graded catalog + decoupled Q16 preferences)
+    dv_param_state_init_defaults(&yu->video_params);
+    dv_dual_decode_init(&yu->decode_state);
+    yu->video_declared_source = DV_SOURCE_UNKNOWN;
+    yu->video_actual_source = DV_SOURCE_UNKNOWN;
+    yu->video_bl_transfer = DV_TRC_UNKNOWN;
+    yu->video_el_transfer = DV_TRC_UNKNOWN;
+    yu->video_pair_key = DV_PAIR_KEY_NONE;
+    yu->video_rpu_origin = DV_RPU_MISSING;
+    yu->video_el_type = DV_EL_UNKNOWN;
+    yu->video_residual_applied_known = false;
+    yu->video_residual_applied = false;
+
+    // P4D cinema audio defaults (passthrough off by default, all formats allowed)
+    yu_audio_intent_init_default(&yu->audio_intent);
+    snprintf(yu->audio_endpoint.endpoint_id, sizeof(yu->audio_endpoint.endpoint_id), "unknown");
+    yu->audio_endpoint.endpoint_version = 1;
+    yu->audio_endpoint.pcm_available = true;
+    yu->audio_endpoint.supported_passthrough_mask = YU_AUDIO_FMT_ALL;
+    yu->audio_endpoint.ao_driver = "auto";
+    yu->audio_codec = YU_ACODEC_UNKNOWN;
+    yu->audio_receipt.audio_epoch = yu->audio_epoch;
+    yu->audio_receipt.allowed_formats_mask = yu->audio_intent.allowed_formats_mask;
+    snprintf(yu->audio_receipt.endpoint_id, sizeof(yu->audio_receipt.endpoint_id), "unknown");
+    snprintf(yu->audio_receipt.ao_driver, sizeof(yu->audio_receipt.ao_driver), "auto");
+    snprintf(yu->audio_receipt.channel_layout, sizeof(yu->audio_receipt.channel_layout), "unknown");
+    snprintf(yu->audio_receipt.sample_or_spdif_format, sizeof(yu->audio_receipt.sample_or_spdif_format), "unknown");
+    yu->audio_receipt.rebuild_stage = YU_AREBUILD_IDLE;
+    yu->audio_receipt.sync_state = YU_ASYNC_UNKNOWN;
+    yu->audio_receipt.volume_controllable = true;
+
     mpctx->yu_session = yu;
+    yu_session_refresh_video_route(mpctx);
     yu_ui_mpv_init(mpctx);
     MP_VERBOSE(mpctx, "YU Worker mode active: session_id=%s controller_pid=%" PRId64 "\n",
                yu->session_id, yu->controller_pid);
@@ -224,6 +256,79 @@ void yu_session_bump_revision(struct MPContext *mpctx)
     mp_notify_property(mpctx, "yu-disc-state");
     mp_notify_property(mpctx, "yu-video-state");
     mp_notify_property(mpctx, "yu-output-state");
+}
+
+void yu_session_refresh_video_route(struct MPContext *mpctx)
+{
+    if (!mpctx || !mpctx->yu_session)
+        return;
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    struct dv_route_prefs prefs = {0};
+    if (strcmp(yu->dv_mode, "native") == 0)
+        prefs.ordinary_engine = DV_ENGINE_PREF_NATIVE;
+    else if (strcmp(yu->dv_mode, "cb1_sdr") == 0 || strcmp(yu->dv_mode, "cb1Sdr") == 0)
+        prefs.ordinary_engine = DV_ENGINE_PREF_CB1_SDR;
+    else if (strcmp(yu->dv_mode, "cb1_hdr10") == 0 || strcmp(yu->dv_mode, "cb1Hdr10") == 0)
+        prefs.ordinary_engine = DV_ENGINE_PREF_CB1_HDR10;
+    else if (strcmp(yu->dv_mode, "hdr210") == 0 || strcmp(yu->dv_mode, "madvrHdr210") == 0)
+        prefs.ordinary_engine = DV_ENGINE_PREF_HDR210;
+    else
+        prefs.ordinary_engine = DV_ENGINE_PREF_AUTO;
+
+    /* Q16: tv_led_preferred is strictly independent of ordinary dv_mode. */
+    prefs.tv_led_preferred = yu->tv_led_preferred;
+    prefs.auto_match_refresh_rate = yu->auto_match_source_frame_rate;
+
+    struct dv_route_caps caps = {
+        .cb1_ref_available = true,
+        .cb1_hdr10_available = false, /* Linux host lacks D3D11 HDR10 contract */
+        .cb1_master_available = false,
+        .hdr210_available = true,
+        .hdr210_p5_uhd_supported = true,
+        .tv_led_link_admitted = false, /* Zero real physical display switching in QA */
+        .hdr10_needs_tone_mapping = false,
+    };
+
+    struct dv_route_input in = {
+        .declared_source = yu->video_declared_source,
+        .actual_frame_source = yu->video_actual_source,
+        .bl_transfer = yu->video_bl_transfer,
+        .frame_has_rpu = yu->video_rpu_valid,
+        .rpu_valid = yu->video_rpu_valid,
+        .has_el = (yu->video_el_type == DV_EL_MEL || yu->video_el_type == DV_EL_FEL),
+        .layered = (yu->video_declared_source == DV_SOURCE_DV_P7_SINGLE ||
+                    yu->video_declared_source == DV_SOURCE_DV_P7_DUAL),
+        .hdr10_compatible_bl = (yu->video_declared_source == DV_SOURCE_DV_P8_1),
+        .param_revision = yu->video_params.revision,
+    };
+
+    yu->render_decision = dv_select_route(&in, &prefs, &caps, &yu->render_decision);
+    if (yu->render_decision.degrade_reason && yu->render_decision.degrade_reason[0]) {
+        snprintf(yu->video_degrade_reason, sizeof(yu->video_degrade_reason),
+                 "%s", yu->render_decision.degrade_reason);
+    } else {
+        yu->video_degrade_reason[0] = '\0';
+    }
+}
+
+void yu_session_refresh_audio_state(struct MPContext *mpctx, bool paused)
+{
+    if (!mpctx || !mpctx->yu_session)
+        return;
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    struct yu_audio_plan plan = yu_audio_build_plan(
+        &yu->audio_intent,
+        &yu->audio_endpoint,
+        yu->timeline_epoch,
+        1,
+        yu->audio_codec,
+        false);
+    struct yu_audio_clock_sample clk = {0};
+    yu->audio_receipt.audio_epoch = yu->audio_epoch;
+    yu_audio_evaluate_receipt(&yu->audio_intent, &plan, &yu->audio_endpoint,
+                              &clk, paused, &yu->audio_retry_guard,
+                              &yu->audio_receipt);
+    yu->audio_epoch = yu->audio_receipt.audio_epoch;
 }
 
 void yu_session_on_loadfile(struct MPContext *mpctx)

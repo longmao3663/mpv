@@ -81,7 +81,8 @@ void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out)
     struct mpv_node *caps = node_map_add(out, "capabilities", MPV_FORMAT_NODE_ARRAY);
     const char *cap_names[] = {
         "session_state_v1", "json_ipc_whitelist_v1", "pid_auth_v1",
-        "guardian_mock_v1", "native_ui_4k_v1", "disc_nav_v1", NULL
+        "guardian_mock_v1", "native_ui_4k_v1", "disc_nav_v1",
+        "dv_video_state_v1", "cinema_audio_v1", NULL
     };
     for (int i = 0; cap_names[i]; i++) {
         struct mpv_node *el = node_array_add(caps, MPV_FORMAT_NONE);
@@ -101,24 +102,67 @@ void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out)
         node_map_add_string(act, "kind", yu->pending_actions[i].kind);
     }
 
-    // Audio sub-snapshot: av_delta_ms MUST be null when no reliable audio reading exists.
+    // P4D full cinema_audio_v1 sub-snapshot: av_delta_ms MUST be null without reliable clock.
     struct mpv_node *audio = node_map_add(out, "audio", MPV_FORMAT_NODE_MAP);
     node_map_add_int64(audio, "audio_epoch", (int64_t)yu->audio_epoch);
-    const char *ao_driver = (mpctx->ao && ao_get_name(mpctx->ao)) ? ao_get_name(mpctx->ao) : "auto";
+    const char *ao_driver = (mpctx->ao && ao_get_name(mpctx->ao))
+        ? ao_get_name(mpctx->ao)
+        : (yu->audio_receipt.ao_driver[0] ? yu->audio_receipt.ao_driver : "auto");
     node_map_add_string(audio, "ao_driver", ao_driver);
-    node_map_add_string(audio, "endpoint_id", "unknown");
-    node_map_add_string(audio, "format", "unknown");
-    node_map_add_flag(audio, "passthrough_active", false);
+    node_map_add_string(audio, "endpoint_id",
+                        yu->audio_receipt.endpoint_id[0] ? yu->audio_receipt.endpoint_id : "unknown");
+    node_map_add_int64(audio, "endpoint_version", (int64_t)yu->audio_receipt.endpoint_version);
+    node_map_add_string(audio, "codec", yu_audio_codec_name(yu->audio_codec));
+    node_map_add_int64(audio, "sample_rate", yu->audio_receipt.sample_rate);
+    node_map_add_string(audio, "channel_layout",
+                        yu->audio_receipt.channel_layout[0] ? yu->audio_receipt.channel_layout : "unknown");
+    const char *fmt_str = yu->audio_receipt.sample_or_spdif_format[0]
+        ? yu->audio_receipt.sample_or_spdif_format : "unknown";
+    node_map_add_string(audio, "sample_or_spdif_format", fmt_str);
+    node_map_add_string(audio, "format", fmt_str); // P1–P3 backward compatibility alias
+    node_map_add_flag(audio, "passthrough_requested", yu->audio_intent.passthrough_enabled);
+    node_map_add_flag(audio, "passthrough_active", yu->audio_receipt.passthrough_active);
+
+    struct mpv_node *allowed = node_map_add(audio, "passthrough_formats_allowed", MPV_FORMAT_NODE_ARRAY);
+    static const struct { uint32_t bit; const char *name; } kFmtList[] = {
+        { YU_AUDIO_FMT_AC3, "ac3" },
+        { YU_AUDIO_FMT_EAC3, "eac3" },
+        { YU_AUDIO_FMT_DTS, "dts" },
+        { YU_AUDIO_FMT_DTS_HD, "dts-hd" },
+        { YU_AUDIO_FMT_TRUEHD, "truehd" },
+    };
+    for (size_t i = 0; i < sizeof(kFmtList) / sizeof(kFmtList[0]); i++) {
+        if (yu->audio_intent.allowed_formats_mask & kFmtList[i].bit) {
+            struct mpv_node *el = node_array_add(allowed, MPV_FORMAT_NONE);
+            el->format = MPV_FORMAT_STRING;
+            el->u.string = talloc_strdup(allowed->u.list, kFmtList[i].name);
+        }
+    }
+
+    if (yu->audio_receipt.fallback_reason && yu->audio_receipt.fallback_reason[0])
+        node_map_add_string(audio, "fallback_reason", yu->audio_receipt.fallback_reason);
+    else
+        add_null_field(audio, "fallback_reason");
+
     if (mpctx->ao && mpctx->audio_status == STATUS_PLAYING &&
         mpctx->video_status == STATUS_PLAYING &&
         !isnan(mpctx->last_av_difference) &&
         fabs(mpctx->last_av_difference) < 60.0) {
         node_map_add_double(audio, "av_delta_ms", mpctx->last_av_difference * 1000.0);
-        node_map_add_string(audio, "sync_state", "tracking");
+        node_map_add_string(audio, "sync_state",
+                            yu->audio_receipt.passthrough_active ? "passthrough_master" : "tracking");
+    } else if (yu->audio_receipt.has_av_delta) {
+        node_map_add_double(audio, "av_delta_ms", yu->audio_receipt.av_delta_ms);
+        node_map_add_string(audio, "sync_state",
+                            yu_audio_sync_state_name(yu->audio_receipt.sync_state));
     } else {
         add_null_field(audio, "av_delta_ms");
-        node_map_add_string(audio, "sync_state", "unknown");
+        node_map_add_string(audio, "sync_state",
+                            yu_audio_sync_state_name(yu->audio_receipt.sync_state));
     }
+    node_map_add_string(audio, "rebuild_stage",
+                        yu_audio_rebuild_stage_name(yu->audio_receipt.rebuild_stage));
+    node_map_add_flag(audio, "volume_controllable", yu->audio_receipt.volume_controllable);
 
     if (yu->last_op_id[0]) {
         struct mpv_node *last_op = node_map_add(out, "last_operation", MPV_FORMAT_NODE_MAP);
@@ -202,6 +246,55 @@ void yu_build_disc_state_node(struct MPContext *mpctx, struct mpv_node *out)
         add_null_field(out, "degrade_reason");
 }
 
+static const char *pair_key_str(enum dv_pair_key_kind k)
+{
+    switch (k) {
+    case DV_PAIR_KEY_SPLIT_AU:        return "split_au";
+    case DV_PAIR_KEY_INDEPENDENT_PTS: return "independent_pts";
+    case DV_PAIR_KEY_POC_ANCHORED:    return "poc_anchored";
+    case DV_PAIR_KEY_NONE:
+    default:                          return "none";
+    }
+}
+
+void yu_build_video_state_node(struct MPContext *mpctx, struct mpv_node *out)
+{
+    struct yu_session_ctx *yu = mpctx ? mpctx->yu_session : NULL;
+    add_common_header(out, yu, yu != NULL);
+    if (!yu) {
+        node_map_add_string(out, "reason", "yu_worker_mode_disabled");
+        return;
+    }
+
+    node_map_add_int64(out, "picture_id", (int64_t)yu->video_picture_id);
+    node_map_add_int64(out, "stream_group_revision", (int64_t)yu->video_stream_group_rev);
+    node_map_add_string(out, "declared_profile", dv_source_kind_name(yu->video_declared_source));
+    node_map_add_string(out, "actual_frame_type", dv_source_kind_name(yu->video_actual_source));
+    node_map_add_string(out, "bl_decoder", dv_actual_decoder_name(yu->decode_state.bl.actual));
+    node_map_add_string(out, "el_decoder", dv_actual_decoder_name(yu->decode_state.el.actual));
+    node_map_add_string(out, "bl_transfer", dv_surface_transfer_name(yu->decode_state.bl.transfer));
+    node_map_add_string(out, "el_transfer", dv_surface_transfer_name(yu->decode_state.el.transfer));
+    node_map_add_flag(out, "paired", yu->video_paired);
+    node_map_add_string(out, "pair_key", pair_key_str(yu->video_pair_key));
+    node_map_add_flag(out, "rpu_valid", yu->video_rpu_valid);
+    node_map_add_string(out, "rpu_source", dv_rpu_origin_name(yu->video_rpu_origin));
+    node_map_add_string(out, "el_type_signaled", dv_el_type_name(yu->video_el_type));
+    node_map_add_flag(out, "residual_submitted", yu->video_residual_submitted);
+    if (yu->video_residual_applied_known)
+        node_map_add_flag(out, "residual_applied", yu->video_residual_applied);
+    else
+        add_null_field(out, "residual_applied");
+    node_map_add_string(out, "mapper", dv_mapper_kind_name(yu->render_decision.mapper));
+    node_map_add_string(out, "route_mode", dv_route_mode_name(yu->render_decision.route_mode));
+    node_map_add_flag(out, "split_screen",
+                      yu->render_decision.route_mode == DV_ROUTE_SPLIT);
+    if (yu->video_degrade_reason[0])
+        node_map_add_string(out, "degrade_reason", yu->video_degrade_reason);
+    else
+        add_null_field(out, "degrade_reason");
+    node_map_add_int64(out, "param_revision", (int64_t)yu->video_params.revision);
+}
+
 void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *out)
 {
     struct yu_session_ctx *yu = mpctx ? mpctx->yu_session : NULL;
@@ -224,7 +317,7 @@ void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node
     *node_map_add(out, "yu-disc-state", MPV_FORMAT_NONE) = disc;
 
     struct mpv_node video = {0};
-    yu_build_placeholder_state_node(mpctx, &video);
+    yu_build_video_state_node(mpctx, &video);
     talloc_steal(out->u.list, video.u.list);
     *node_map_add(out, "yu-video-state", MPV_FORMAT_NONE) = video;
 
@@ -269,7 +362,7 @@ int yu_property_disc_state(void *ctx, struct m_property *prop, int action, void 
 
 int yu_property_video_state(void *ctx, struct m_property *prop, int action, void *arg)
 {
-    return prop_readonly_node(ctx, action, arg, yu_build_placeholder_state_node);
+    return prop_readonly_node(ctx, action, arg, yu_build_video_state_node);
 }
 
 int yu_property_output_state(void *ctx, struct m_property *prop, int action, void *arg)

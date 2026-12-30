@@ -13,13 +13,33 @@ static inline bool hdr210_dovi_dimensions_supported(int width, int height)
 #endif
 }
 
-// A Profile 7 stream can regain RPU/EL after seek, so its base fallback
-// remains owned by native playback. Other parsed DV profiles are not HDR10.
-// Profile 5 keeps the existing explicitly supported HDR210 reconstruction.
+// A Profile 7 or Profile 8 stream can regain RPU/EL after seek or carry a
+// track-level DV declaration while an individual frame lacks side data. Both
+// must stay owned by native playback instead of leaking into HDR210.
+// Profile 5 keeps the existing explicitly supported single-layer HDR210 path.
+static inline bool hdr210_dovi_native_required_ctx(int profile,
+                                                   bool track_declared_dovi,
+                                                   int track_declared_profile,
+                                                   bool segment_dovi_protected,
+                                                   bool has_dovi,
+                                                   bool has_el,
+                                                   bool layered)
+{
+    if (layered || has_el || segment_dovi_protected)
+        return true;
+    if (profile == 7 || profile == 8 ||
+        track_declared_profile == 7 || track_declared_profile == 8)
+        return true;
+    if (track_declared_dovi && profile != 5 && track_declared_profile != 5)
+        return true;
+    return profile != 5 && has_dovi;
+}
+
 static inline bool hdr210_dovi_native_required(int profile, bool has_dovi,
                                                bool has_el, bool layered)
 {
-    return layered || profile == 7 || has_el || (profile != 5 && has_dovi);
+    return hdr210_dovi_native_required_ctx(profile, false, 0, false,
+                                           has_dovi, has_el, layered);
 }
 
 #endif

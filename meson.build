@@ -189,6 +189,7 @@ sources = files(
     'player/yu/control.c',
     'player/yu/snapshot.c',
     'player/yu/ui_adapter.c',
+    'player/yu/audio_plan.c',
 
     ## clipboard
     'player/clipboard/clipboard.c',
@@ -237,9 +238,12 @@ sources = files(
     'video/image_loader.c',
     'video/image_writer.c',
     'video/img_format.c',
+    'video/dv_core/decode_policy.c',
     'video/dv_core/metadata.c',
     'video/dv_core/pair.c',
+    'video/dv_core/param_catalog.c',
     'video/dv_core/poc.c',
+    'video/dv_core/policy.c',
     'video/dv_core/receipt.c',
     'video/dv_core/source.c',
     'video/mp_image.c',

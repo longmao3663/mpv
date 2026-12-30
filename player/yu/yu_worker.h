@@ -16,6 +16,10 @@
 #include <mpv/client.h>
 
 #include "misc/bstr.h"
+#include "player/yu/audio_plan.h"
+#include "video/dv_core/decode_policy.h"
+#include "video/dv_core/param_catalog.h"
+#include "video/dv_core/policy.h"
 
 #define YU_PROTOCOL_MAJOR 1
 #define YU_PROTOCOL_MINOR 0
@@ -163,6 +167,34 @@ struct yu_session_ctx {
     char disc_degrade_reason[96];
     bool disc_edition_cleared_on_open;
     bool disc_menu_opt_enabled;
+
+    // P4C video route, graded parameter catalog, and dv_video_state_v1 state
+    struct dv_param_state video_params;
+    struct dv_dual_decode_state decode_state;
+    struct dv_render_decision render_decision;
+    uint64_t video_picture_id;
+    uint64_t video_stream_group_rev;
+    enum dv_source_kind video_declared_source;
+    enum dv_source_kind video_actual_source;
+    enum dv_transfer_kind video_bl_transfer;
+    enum dv_transfer_kind video_el_transfer;
+    bool video_paired;
+    enum dv_pair_key_kind video_pair_key;
+    bool video_rpu_valid;
+    enum dv_rpu_origin video_rpu_origin;
+    enum dv_el_type video_el_type;
+    bool video_residual_submitted;
+    bool video_residual_applied_known;
+    bool video_residual_applied;
+    char video_degrade_reason[96];
+
+    // P4D cinema audio R11 intent, endpoint, retry guard, and receipt
+    struct yu_audio_intent audio_intent;
+    struct yu_audio_endpoint_caps audio_endpoint;
+    struct yu_audio_retry_guard audio_retry_guard;
+    struct yu_audio_receipt audio_receipt;
+    enum yu_audio_codec audio_codec;
+    bool audio_sim_active;
 };
 
 // Validation helpers
@@ -224,8 +256,13 @@ int yu_control_execute(struct MPContext *mpctx,
 // Snapshot builders (caller receives talloc-owned node in *out)
 void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_disc_state_node(struct MPContext *mpctx, struct mpv_node *out);
+void yu_build_video_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node *out);
+
+// P4C/P4D state refresh helpers
+void yu_session_refresh_video_route(struct MPContext *mpctx);
+void yu_session_refresh_audio_state(struct MPContext *mpctx, bool paused);
 
 // mpv read-only properties
 int yu_property_session_state(void *ctx, struct m_property *prop, int action, void *arg);
