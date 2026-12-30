@@ -38,8 +38,22 @@ struct sh_stream;
 //
 // 1 input pin (BL frames), 1 output pin (paired BL frames). Returns NULL
 // on init failure. The caller should fall back to BL-only rendering.
+// REV-008: authoritative session/timeline/stream-group context supplied by
+// loadfile/output_chain instead of hardcoded timeline_epoch=1, group_rev=0.
+struct mp_enhancement_pair_context {
+    uint64_t session_id;
+    uint64_t timeline_epoch;
+    uint64_t source_segment;
+    uint64_t stream_group_revision;
+    bool active;
+};
+
 struct mp_filter *mp_enhancement_pair_create(struct mp_filter *parent,
                                              struct sh_stream *el_sh);
+
+// Bind/update authoritative dynamic stream group context on an active pair filter.
+void mp_enhancement_pair_set_context(struct mp_filter *f,
+                                     const struct mp_enhancement_pair_context *ctx);
 
 // Apply updated global hwdec preference to the EL decoder as well as BL.
 void mp_enhancement_pair_reinit_hwdec(struct mp_filter *f);

@@ -52,6 +52,7 @@ class DWriteD2DBackend {
     ~DWriteD2DBackend();
 
     bool initialize();
+    void shutdown();
     bool is_ready() const { return ready_; }
     void set_locale(const std::string& locale);
 

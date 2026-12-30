@@ -233,6 +233,7 @@ struct stream_nav_state {
     char jar_status[32];
     char menu_failure_stage[32];
     char menu_failure_id[64];
+    bool menu_failure_pending;
     bool menu_retryable;
     bool menu_can_main_title;
     int dv_el_pid_hint;

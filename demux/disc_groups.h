@@ -95,6 +95,10 @@ bool disc_group_confirm_selection(struct disc_group_resolver *r,
                                   const void *el_stream_ptr,
                                   struct disc_group_snapshot *out);
 
+struct demuxer;
+struct disc_group_snapshot;
+bool demux_disc_get_group_snapshot(struct demuxer *d, struct disc_group_snapshot *out);
+
 /* Clears active group on segment teardown or return to non-DV menu sharing PID. */
 void disc_group_revoke(struct disc_group_resolver *r,
                        uint64_t new_source_segment,

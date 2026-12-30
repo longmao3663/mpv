@@ -1415,6 +1415,7 @@ static int bluray_stream_control(stream_t *s, int cmd, void *arg)
             .bdj_detected = b->bdj_detected,
             .libjvm_detected = b->libjvm_detected,
             .bdj_handled = b->bdj_handled,
+            .menu_failure_pending = b->menu_failure_pending,
             .menu_retryable = b->failure.retryable,
             .menu_can_main_title = (b->failure.available_actions & BD_ACT_MAIN_TITLE) != 0,
             .dv_el_pid_hint = b->dv_el_pid_hint,

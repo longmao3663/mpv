@@ -306,6 +306,8 @@ static char *json_execute_command(struct mpv_handle *client, void *ta_parent,
             goto error;
         }
         if (strcmp(cmd, "set_property") == 0) {
+            if (mp_client_yu_closing(client))
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_CLOSING");
             if (cmd_node->u.list->num != 3 ||
                 cmd_node->u.list->values[1].format != MPV_FORMAT_STRING ||
                 !yu_worker_prop_writable(cmd_node->u.list->values[1].u.string)) {
@@ -355,6 +357,32 @@ static char *json_execute_command(struct mpv_handle *client, void *ta_parent,
                 return yu_worker_error_reply(ta_parent, reqid_node, "ERR_COMMAND_FORBIDDEN");
             }
             mp_client_yu_clear_edition(client);
+        } else if (strcmp(cmd, "seek") == 0) {
+            // REV-017: close freeze + strict seek argument shape validation.
+            if (mp_client_yu_closing(client))
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_CLOSING");
+            if (cmd_node->u.list->num < 2 || cmd_node->u.list->num > 4)
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_INVALID_REQUEST");
+            mpv_node *amt = &cmd_node->u.list->values[1];
+            if (amt->format != MPV_FORMAT_INT64 && amt->format != MPV_FORMAT_DOUBLE)
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_INVALID_REQUEST");
+            if (cmd_node->u.list->num >= 3) {
+                mpv_node *mode = &cmd_node->u.list->values[2];
+                if (mode->format != MPV_FORMAT_STRING || !mode->u.string)
+                    return yu_worker_error_reply(ta_parent, reqid_node, "ERR_INVALID_REQUEST");
+            }
+        } else if (strcmp(cmd, "discnav") == 0) {
+            // REV-017: close freeze + strict discnav action validation.
+            if (mp_client_yu_closing(client))
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_CLOSING");
+            if (cmd_node->u.list->num != 2 ||
+                cmd_node->u.list->values[1].format != MPV_FORMAT_STRING ||
+                !cmd_node->u.list->values[1].u.string) {
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_INVALID_REQUEST");
+            }
+        } else if (strcmp(cmd, "stop") == 0) {
+            if (mp_client_yu_closing(client))
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_CLOSING");
         }
     }
 

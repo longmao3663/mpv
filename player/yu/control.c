@@ -960,6 +960,13 @@ static int handle_push_input(struct MPContext *mpctx,
                          "yu_ui_push_input failed", NULL, true);
         return MPV_ERROR_SUCCESS;
     }
+    // REV-006: drain queued core actions (play/pause, seek, mute, volume, track, discnav)
+    // immediately under dispatch lock so execution status and player state reflect reality.
+    uint64_t exec_before = yu->ui_actions_executed;
+    uint64_t fail_before = yu->ui_actions_failed;
+    yu_ui_mpv_drain_actions(mpctx);
+    bool any_exec = yu->ui_actions_executed > exec_before;
+    bool any_fail = yu->ui_actions_failed > fail_before;
     yu_ui_mpv_sync_osd(mpctx);
 
     // P3: mirror focus owner transitions (disc <-> controls <-> modal) into yu-disc-state.
@@ -973,6 +980,12 @@ static int handle_push_input(struct MPContext *mpctx,
     node_map_add_flag(&res, "auto_hide_paused", ires.auto_hide_paused != 0);
     node_map_add_string(&res, "disposition", disposition_name(ires.disposition));
     node_map_add_int64(&res, "action_kind", (int64_t)ires.action_kind);
+    node_map_add_flag(&res, "action_executed", any_exec);
+    node_map_add_string(&res, "action_status",
+                        any_fail ? "failed" : (any_exec ? "executed" : "none"));
+    node_map_add_int64(&res, "executed_action_count", (int64_t)yu->ui_actions_executed);
+    node_map_add_int64(&res, "failed_action_count", (int64_t)yu->ui_actions_failed);
+    node_map_add_string(&res, "last_executed_action", yu->ui_last_executed_action);
     node_map_add_string(&res, "focus_id", ires.focus_id);
     node_map_add_string(&res, "focus_owner", focus_owner_name(ires.focus_owner));
     node_map_add_int64(&res, "layer_revision", (int64_t)ires.layer_revision);
@@ -1260,35 +1273,75 @@ static int handle_disc_menu_failure_choice(struct MPContext *mpctx,
 static int handle_disc_list_titles(struct MPContext *mpctx,
                                    const char *session_id,
                                    const char *operation_id,
+                                   const struct mpv_node *payload,
                                    struct mpv_node *out_result)
 {
     struct yu_session_ctx *yu = mpctx->yu_session;
+    int64_t offset = 0;
+    int64_t limit = 64;
+    if (payload && payload->format == MPV_FORMAT_NODE_MAP) {
+        get_int_field(payload, "offset", &offset);
+        get_int_field(payload, "limit", &limit);
+    }
+    if (offset < 0) offset = 0;
+    if (limit < 1) limit = 1;
+    if (limit > 100) limit = 100;
+
+    // REV-044: Fetch authoritative disc titles FIRST; read-only query MUST NOT
+    // mutate yu->disc_id or bump revision.
+    struct stream_disc_titles_req req = {0};
+    bool have_req = false;
+    struct stream *s = disc_nav_get_stream(mpctx);
+    if (s && stream_control(s, STREAM_CTRL_GET_DISC_TITLES, &req) == STREAM_OK) {
+        have_req = true;
+    }
+
+    const char *disc_id = (have_req && req.disc_id[0]) ? req.disc_id : yu->disc_id;
+    int total_titles = have_req ? req.num_titles : 0;
+    int64_t start = offset < total_titles ? offset : total_titles;
+    int64_t end = start + limit;
+    if (end > total_titles) end = total_titles;
+
+    // Build titles array standalone so parent map reallocation can NEVER dangle it.
+    struct mpv_node titles_arr = {0};
+    node_init(&titles_arr, MPV_FORMAT_NODE_ARRAY, NULL);
+    size_t budget_bytes = (size_t)YU_IPC_MAX_LINE_BYTES - 4096u;
+    size_t est_bytes = 512u + strlen(disc_id);
+    int emitted = 0;
+    bool truncated = false;
+    for (int64_t i = start; i < end; i++) {
+        size_t entry_est = 128u;
+        if (est_bytes + entry_est > budget_bytes) {
+            truncated = true;
+            break;
+        }
+        struct mpv_node *t = node_array_add(&titles_arr, MPV_FORMAT_NODE_MAP);
+        node_map_add_int64(t, "index", req.titles[i].index);
+        node_map_add_int64(t, "mpls", req.titles[i].mpls);
+        node_map_add_double(t, "duration_sec", req.titles[i].duration_sec);
+        node_map_add_int64(t, "angle_count", req.titles[i].angle_count);
+        est_bytes += entry_est;
+        emitted++;
+    }
+    if (start + emitted < total_titles)
+        truncated = true;
+    if (have_req)
+        talloc_free(req.titles);
+
+    // Single-pass parent map construction: unique `disc_id`, attach `titles` LAST.
     struct mpv_node res = {0};
     node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
-    node_map_add_string(&res, "disc_id", yu->disc_id);
-    struct mpv_node *arr = node_map_add(&res, "titles", MPV_FORMAT_NODE_ARRAY);
+    node_map_add_string(&res, "disc_id", disc_id);
+    node_map_add_int64(&res, "total_titles", total_titles);
+    node_map_add_int64(&res, "offset", offset);
+    node_map_add_int64(&res, "limit", limit);
+    node_map_add_int64(&res, "num_titles", emitted);
+    node_map_add_flag(&res, "truncated", truncated);
+    node_map_add_int64(&res, "next_offset", truncated ? (start + emitted) : -1);
+    struct mpv_node *slot = node_map_badd(&res, bstr0("titles"), MPV_FORMAT_NONE);
+    *slot = titles_arr;
+    talloc_steal(res.u.list, titles_arr.u.list);
 
-    int num_titles = 0;
-    struct stream *s = disc_nav_get_stream(mpctx);
-    if (s) {
-        struct stream_disc_titles_req req = {0};
-        if (stream_control(s, STREAM_CTRL_GET_DISC_TITLES, &req) == STREAM_OK) {
-            if (req.disc_id[0]) {
-                snprintf(yu->disc_id, sizeof(yu->disc_id), "%s", req.disc_id);
-                node_map_add_string(&res, "disc_id", req.disc_id);
-            }
-            num_titles = req.num_titles;
-            for (int i = 0; i < req.num_titles; i++) {
-                struct mpv_node *t = node_array_add(arr, MPV_FORMAT_NODE_MAP);
-                node_map_add_int64(t, "index", req.titles[i].index);
-                node_map_add_int64(t, "mpls", req.titles[i].mpls);
-                node_map_add_double(t, "duration_sec", req.titles[i].duration_sec);
-                node_map_add_int64(t, "angle_count", req.titles[i].angle_count);
-            }
-            talloc_free(req.titles);
-        }
-    }
-    node_map_add_int64(&res, "num_titles", num_titles);
     init_envelope(out_result, true, "completed", "OK", "",
                   session_id, operation_id,
                   yu->timeline_epoch, yu->output_epoch, yu->revision, false, &res);
@@ -2319,7 +2372,7 @@ int yu_control_execute(struct MPContext *mpctx,
     } else if (strcmp(action, "disc-menu-failure-choice") == 0) {
         rc = handle_disc_menu_failure_choice(mpctx, session_id, operation_id, digest, payload, out_result);
     } else if (strcmp(action, "disc-list-titles") == 0) {
-        rc = handle_disc_list_titles(mpctx, session_id, operation_id, out_result);
+        rc = handle_disc_list_titles(mpctx, session_id, operation_id, payload, out_result);
     } else if (strcmp(action, "get-video-param-catalog") == 0) {
         rc = handle_get_video_param_catalog(mpctx, session_id, operation_id, payload, out_result);
     } else if (strcmp(action, "set-video-params") == 0) {

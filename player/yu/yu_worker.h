@@ -16,6 +16,7 @@
 #include <mpv/client.h>
 
 #include "misc/bstr.h"
+#include "osdep/threads.h"
 #include "player/yu/audio_plan.h"
 #include "player/yu/longplay_telemetry.h"
 #include "player/yu/output_manager.h"
@@ -28,6 +29,7 @@
 #define YU_PROTOCOL_MINOR 0
 #define YU_IPC_MAX_LINE_BYTES 65536
 #define YU_IDEMPOTENCY_CAPACITY 512
+#define YU_UI_ACTION_QUEUE_CAP 64
 #define YU_WORKER_BUILD_ID "mpv-c183c06f14-p1"
 
 struct MPContext;
@@ -69,6 +71,17 @@ struct yu_pending_action {
 };
 
 struct yu_ui_engine;
+
+struct yu_queued_ui_action {
+    uint64_t sequence;
+    uint32_t kind;
+    int32_t int_arg;
+    double value;
+    double x;
+    double y;
+    char key[64];
+    char str_arg[128];
+};
 
 struct yu_session_ctx {
     struct MPContext *mpctx;
@@ -132,6 +145,18 @@ struct yu_session_ctx {
     uint64_t ui_last_uploaded_rev;
     uint64_t ui_last_action_count;
     bool ui_pts_frozen_observed;
+    // REV-006: bounded core action execution queue + feedback counters
+    mp_mutex ui_action_lock;
+    bool ui_action_lock_init;
+    struct yu_queued_ui_action ui_action_queue[YU_UI_ACTION_QUEUE_CAP];
+    int ui_action_head;
+    int ui_action_tail;
+    int ui_action_count;
+    uint64_t ui_actions_executed;
+    uint64_t ui_actions_failed;
+    uint64_t ui_actions_dropped;
+    char ui_last_executed_action[64];
+    char ui_last_action_status[32];
 
     // P3 Blu-ray disc navigation & separated state snapshot
     char disc_requested_entry[32];
@@ -256,6 +281,7 @@ void yu_ui_mpv_init(struct MPContext *mpctx);
 void yu_ui_mpv_uninit(struct MPContext *mpctx);
 void yu_ui_mpv_publish_state(struct MPContext *mpctx);
 void yu_ui_mpv_sync_osd(struct MPContext *mpctx);
+void yu_ui_mpv_drain_actions(struct MPContext *mpctx);
 
 // P3 disc state sync (called from player/discnav.c)
 struct stream_nav_state;

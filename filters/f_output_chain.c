@@ -420,6 +420,15 @@ void mp_output_chain_set_el_stream_rev(struct mp_output_chain *c,
                                        struct sh_stream *el_sh,
                                        uint64_t group_rev)
 {
+    mp_output_chain_set_el_stream_ctx(c, el_sh, 0, 0, group_rev);
+}
+
+void mp_output_chain_set_el_stream_ctx(struct mp_output_chain *c,
+                                       struct sh_stream *el_sh,
+                                       uint64_t timeline_epoch,
+                                       uint64_t source_segment,
+                                       uint64_t group_rev)
+{
     struct chain *p = c->f->priv;
 
     mp_assert(p->type == MP_OUTPUT_CHAIN_VIDEO);
@@ -427,8 +436,19 @@ void mp_output_chain_set_el_stream_rev(struct mp_output_chain *c,
     // P3 R08: do NOT short-circuit when the same EL pointer is reused across a
     // new stream_group_revision; tear down old el_pair and re-bind cleanly.
     bool same_rev = (group_rev == 0) || (p->el_group_rev == group_rev);
-    if (p->el_sh == el_sh && same_rev && (!el_sh || p->el_pair))
+    if (p->el_sh == el_sh && same_rev && (!el_sh || p->el_pair)) {
+        if (p->el_pair && p->el_pair->f && (timeline_epoch || source_segment || group_rev)) {
+            struct mp_enhancement_pair_context ctx = {
+                .session_id = 1,
+                .timeline_epoch = timeline_epoch,
+                .source_segment = source_segment,
+                .stream_group_revision = group_rev,
+                .active = true,
+            };
+            mp_enhancement_pair_set_context(p->el_pair->f, &ctx);
+        }
         return;
+    }
 
     if (p->el_pair) {
         for (int n = 0; n < p->num_post_filters; n++) {
@@ -451,6 +471,14 @@ void mp_output_chain_set_el_stream_rev(struct mp_output_chain *c,
             MP_WARN(p, "Failed to set up enhancement-layer pairing.\n");
             talloc_free(u->wrapper);
         } else {
+            struct mp_enhancement_pair_context ctx = {
+                .session_id = 1,
+                .timeline_epoch = timeline_epoch,
+                .source_segment = source_segment,
+                .stream_group_revision = group_rev,
+                .active = (timeline_epoch != 0 || source_segment != 0 || group_rev != 0),
+            };
+            mp_enhancement_pair_set_context(u->f, &ctx);
             MP_TARRAY_APPEND(p, p->post_filters, p->num_post_filters, u);
             p->el_pair = u;
             p->el_sh = el_sh;

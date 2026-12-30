@@ -61,28 +61,38 @@ bool yu_validate_local_media_path(const char *path)
 {
     if (!path || !path[0])
         return false;
+    // REV-017: reject ASCII control chars and protocol-relative URLs ("//host/...").
+    for (const unsigned char *c = (const unsigned char *)path; *c; c++) {
+        if (*c < 0x20 || *c == 0x7f)
+            return false;
+    }
+    if (path[0] == '/' && path[1] == '/')
+        return false;
     // Reject URL schemes except Windows drive letters (e.g. C:\...), P1-safe file://,
-    // and P3-safe bd://menu, bd://longest, bd://mpls/XXXXX.
+    // and P3-safe bd://menu, bd://longest, bd://mpls/XXXXX (exact 5 digits).
     const char *scheme = strstr(path, "://");
     if (scheme) {
         size_t slen = (size_t)(scheme - path);
-        if (slen == 4 && strncasecmp(path, "file", 4) == 0)
+        if (slen == 4 && strncasecmp(path, "file", 4) == 0) {
+            const char *rest = scheme + 3;
+            if (!rest[0])
+                return false;
             return true;
+        }
         if (slen == 2 && strncasecmp(path, "bd", 2) == 0) {
             const char *rest = scheme + 3;
-            if (strncmp(rest, "menu", 4) == 0 && (rest[4] == '\0' || rest[4] == '/'))
+            if (strcmp(rest, "menu") == 0)
                 return true;
-            if (strncmp(rest, "longest", 7) == 0 && (rest[7] == '\0' || rest[7] == '/'))
+            if (strcmp(rest, "longest") == 0)
                 return true;
             if (strncmp(rest, "mpls/", 5) == 0) {
                 const char *p = rest + 5;
-                int digits = 0;
-                while (isdigit((unsigned char)*p) && digits < 6) {
-                    p++;
-                    digits++;
+                // REV-017: strict 5-digit MPLS rule (bd://mpls/00001..99999).
+                for (int i = 0; i < 5; i++) {
+                    if (!isdigit((unsigned char)p[i]))
+                        return false;
                 }
-                if (digits >= 1 && digits <= 5 && (*p == '\0' || *p == '/'))
-                    return true;
+                return p[5] == '\0';
             }
             return false;
         }
@@ -231,6 +241,9 @@ int yu_session_init(struct MPContext *mpctx)
     yu_overlay_compose_init(&yu->overlay_compose, yu->session_id,
                             yu->timeline_epoch, yu->output_epoch, 1);
 
+    mp_mutex_init(&yu->ui_action_lock);
+    yu->ui_action_lock_init = true;
+
     mpctx->yu_session = yu;
     yu_session_refresh_video_route(mpctx);
     yu_ui_mpv_init(mpctx);
@@ -244,6 +257,10 @@ void yu_session_uninit(struct MPContext *mpctx)
     if (!mpctx || !mpctx->yu_session)
         return;
     yu_ui_mpv_uninit(mpctx);
+    if (mpctx->yu_session->ui_action_lock_init) {
+        mp_mutex_destroy(&mpctx->yu_session->ui_action_lock);
+        mpctx->yu_session->ui_action_lock_init = false;
+    }
     mpctx->yu_session->lifecycle = YU_LIFECYCLE_CLOSED;
     talloc_free(mpctx->yu_session);
     mpctx->yu_session = NULL;
@@ -462,9 +479,13 @@ void yu_session_sync_disc_state(struct MPContext *mpctx,
     yu->disc_bdj_handled = nav->bdj_handled;
     if (nav->jar_status[0])
         snprintf(yu->disc_jar_status, sizeof(yu->disc_jar_status), "%s", nav->jar_status);
+    // REV-028: persist actionable menu failure whenever pending OR failure_id changed,
+    // even if stage string matches a previous failure.
     if (nav->menu_failure_stage[0] &&
         strcmp(nav->menu_failure_stage, "none") != 0 &&
-        strcmp(yu->disc_failure_stage, nav->menu_failure_stage) != 0) {
+        (strcmp(yu->disc_failure_stage, nav->menu_failure_stage) != 0 ||
+         strcmp(yu->disc_failure_id, nav->menu_failure_id) != 0 ||
+         (nav->menu_failure_pending && yu->disc_failure_decided))) {
         snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "%s", nav->menu_failure_stage);
         snprintf(yu->disc_failure_id, sizeof(yu->disc_failure_id), "%s", nav->menu_failure_id);
         yu->disc_failure_retryable = nav->menu_retryable;

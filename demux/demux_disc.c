@@ -90,6 +90,7 @@ struct priv {
     int disc_audio_id; // last audio track selected by the disc itself, -1 = unknown
 
     bool is_dvd, is_dvda, is_cdda, is_bd;
+    bool menu_failure_pending; // REV-028: keep disc alive while awaiting user choice
 
     // P3 dynamic stream group resolver & PlayItem 90 kHz segment records.
     struct disc_group_resolver group_resolver;
@@ -510,7 +511,9 @@ static void sync_streams(struct demuxer *demuxer)
             .play_item = gnav.play_item,
             .angle = gnav.angle,
             .bl_pid = bl_sh ? bl_sh->demuxer_id : 0,
-            .has_pmt_explicit = (el_sh != NULL && bl_sh != NULL && bl_sh->group != NULL),
+            .has_pmt_explicit = (el_sh != NULL && bl_sh != NULL &&
+                                 el_sh->dependent_track && bl_sh->group != NULL &&
+                                 el_sh->group == bl_sh->group),
             .pmt_el_pid = el_sh ? el_sh->demuxer_id : 0,
             .pmt_el_is_pip = false,
             .num_dv_candidates = p->num_dv_cands,
@@ -520,6 +523,17 @@ static void sync_streams(struct demuxer *demuxer)
         memcpy(gin.dv_candidates, p->dv_cands, sizeof(gin.dv_candidates));
         disc_group_resolve(&p->group_resolver, &gin, &p->last_group_snap);
     }
+}
+
+bool demux_disc_get_group_snapshot(struct demuxer *d, struct disc_group_snapshot *out)
+{
+    if (!d || !out || !d->desc || !d->desc->name || strcmp(d->desc->name, "disc") != 0)
+        return false;
+    struct priv *p = d->priv;
+    if (!p || !p->is_bd)
+        return false;
+    *out = p->last_group_snap;
+    return true;
 }
 
 static void reset_segments(struct priv *p)
@@ -1009,6 +1023,11 @@ static bool d_read_packet(struct demuxer *demuxer, struct demux_packet **out_pkt
         }
     }
 
+    if (p->is_bd && nav.menu_failure_pending) {
+        p->menu_failure_pending = true;
+        return false;
+    }
+
     // A discontinuity reopen failed and the retry above hasn't succeeded
     // yet; report EOF until the stream settles and the reopen goes through.
     if (!p->slave)
@@ -1258,6 +1277,19 @@ static int d_open(demuxer_t *demuxer, enum demux_check check)
     // (at least with libdvdnav), and what it plays there is what the stream
     // declares below.
     stream_read_peek(demuxer->stream, &(char){0}, 1);
+
+    // REV-028: If Blu-ray menu open failed in Worker mode, keep the disc object
+    // alive with menu_failure_pending instead of failing lavf probe as EOF/error.
+    if (p->is_bd) {
+        struct stream_nav_state open_nav = {0};
+        if (stream_control(demuxer->stream, STREAM_CTRL_GET_NAV_STATE, &open_nav) >= 1 &&
+            open_nav.menu_failure_pending) {
+            p->menu_failure_pending = true;
+            p->slave = NULL;
+            add_stream_editions(demuxer);
+            return 0;
+        }
+    }
 
     // Boundaries settled before the first slave open predate any player
     // state to resync, release them so the probe can read.

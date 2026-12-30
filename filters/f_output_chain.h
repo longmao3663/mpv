@@ -99,4 +99,9 @@ void mp_output_chain_set_el_stream(struct mp_output_chain *p,
 void mp_output_chain_set_el_stream_rev(struct mp_output_chain *p,
                                        struct sh_stream *el_sh,
                                        uint64_t group_rev);
+void mp_output_chain_set_el_stream_ctx(struct mp_output_chain *p,
+                                       struct sh_stream *el_sh,
+                                       uint64_t timeline_epoch,
+                                       uint64_t source_segment,
+                                       uint64_t group_rev);
 void mp_output_chain_reinit_el_hwdec(struct mp_output_chain *p);

@@ -68,8 +68,9 @@ const uint8_t* ascii_glyph_5x7(char c) {
 SoftwareRasterBackend::SoftwareRasterBackend(uint64_t max_cache_bytes)
     : max_cache_bytes_(max_cache_bytes) {}
 
-void SoftwareRasterBackend::clear_surface(std::vector<uint8_t>& buf, int32_t w, int32_t h) {
-    size_t needed = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+void SoftwareRasterBackend::clear_surface(std::vector<uint8_t>& buf, int32_t w, int32_t h, uint32_t stride) {
+    (void)stride;
+    size_t needed = aligned_surface_bytes(w, h, kSurfaceByteAlign);
     if (buf.size() != needed) {
         buf.assign(needed, 0);
     } else {
@@ -78,6 +79,7 @@ void SoftwareRasterBackend::clear_surface(std::vector<uint8_t>& buf, int32_t w, 
 }
 
 void SoftwareRasterBackend::fill_rect_premul(std::vector<uint8_t>& buf, int32_t cw, int32_t ch,
+                                             uint32_t stride,
                                              const RectF& r, ColorRGBA col, float opacity) {
     int32_t x0 = std::max(0, static_cast<int32_t>(std::floor(r.x)));
     int32_t y0 = std::max(0, static_cast<int32_t>(std::floor(r.y)));
@@ -92,7 +94,7 @@ void SoftwareRasterBackend::fill_rect_premul(std::vector<uint8_t>& buf, int32_t 
     float sb = (col.b / 255.0f) * sa;
 
     for (int32_t y = y0; y < y1; ++y) {
-        uint8_t* row = buf.data() + static_cast<size_t>(y) * static_cast<size_t>(cw) * 4u;
+        uint8_t* row = buf.data() + static_cast<size_t>(y) * static_cast<size_t>(stride);
         for (int32_t x = x0; x < x1; ++x) {
             blend_premul_bgra(row + static_cast<size_t>(x) * 4u, sr, sg, sb, sa);
         }
@@ -100,11 +102,12 @@ void SoftwareRasterBackend::fill_rect_premul(std::vector<uint8_t>& buf, int32_t 
 }
 
 void SoftwareRasterBackend::fill_rounded_rect_premul(std::vector<uint8_t>& buf, int32_t cw, int32_t ch,
+                                                     uint32_t stride,
                                                      const RectF& r, float radius,
                                                      ColorRGBA col, float opacity) {
     float rad = std::max(0.0f, std::min(radius, std::min(r.w, r.h) * 0.5f));
     if (rad <= 0.5f) {
-        fill_rect_premul(buf, cw, ch, r, col, opacity);
+        fill_rect_premul(buf, cw, ch, stride, r, col, opacity);
         return;
     }
     int32_t x0 = std::max(0, static_cast<int32_t>(std::floor(r.x)));
@@ -120,7 +123,7 @@ void SoftwareRasterBackend::fill_rounded_rect_premul(std::vector<uint8_t>& buf, 
     float cx1 = r.x + r.w - rad, cy1 = r.y + r.h - rad;
     for (int32_t y = y0; y < y1; ++y) {
         float py = y + 0.5f;
-        uint8_t* row = buf.data() + static_cast<size_t>(y) * static_cast<size_t>(cw) * 4u;
+        uint8_t* row = buf.data() + static_cast<size_t>(y) * static_cast<size_t>(stride);
         for (int32_t x = x0; x < x1; ++x) {
             float px = x + 0.5f;
             float cov = 1.0f;
@@ -145,16 +148,18 @@ void SoftwareRasterBackend::fill_rounded_rect_premul(std::vector<uint8_t>& buf, 
 }
 
 void SoftwareRasterBackend::stroke_rect_premul(std::vector<uint8_t>& buf, int32_t cw, int32_t ch,
+                                               uint32_t stride,
                                                const RectF& r, float width,
                                                ColorRGBA col, float opacity) {
     float t = std::max(1.0f, width);
-    fill_rect_premul(buf, cw, ch, {r.x, r.y, r.w, t}, col, opacity);
-    fill_rect_premul(buf, cw, ch, {r.x, r.y + r.h - t, r.w, t}, col, opacity);
-    fill_rect_premul(buf, cw, ch, {r.x, r.y + t, t, std::max(0.0f, r.h - 2.0f * t)}, col, opacity);
-    fill_rect_premul(buf, cw, ch, {r.x + r.w - t, r.y + t, t, std::max(0.0f, r.h - 2.0f * t)}, col, opacity);
+    fill_rect_premul(buf, cw, ch, stride, {r.x, r.y, r.w, t}, col, opacity);
+    fill_rect_premul(buf, cw, ch, stride, {r.x, r.y + r.h - t, r.w, t}, col, opacity);
+    fill_rect_premul(buf, cw, ch, stride, {r.x, r.y + t, t, std::max(0.0f, r.h - 2.0f * t)}, col, opacity);
+    fill_rect_premul(buf, cw, ch, stride, {r.x + r.w - t, r.y + t, t, std::max(0.0f, r.h - 2.0f * t)}, col, opacity);
 }
 
 void SoftwareRasterBackend::draw_text_premul(std::vector<uint8_t>& buf, int32_t cw, int32_t ch,
+                                             uint32_t stride,
                                              const RectF& r, const std::string& utf8,
                                              float font_size, ColorRGBA col, float opacity,
                                              int32_t align) {
@@ -175,7 +180,7 @@ void SoftwareRasterBackend::draw_text_premul(std::vector<uint8_t>& buf, int32_t 
             if (!bits) continue;
             for (int col_i = 0; col_i < 5; ++col_i) {
                 if (bits & (1u << (4 - col_i))) {
-                    fill_rect_premul(buf, cw, ch,
+                    fill_rect_premul(buf, cw, ch, stride,
                                      {x + col_i * scale, y + row * scale,
                                       static_cast<float>(scale), static_cast<float>(scale)},
                                      col, opacity);
@@ -250,45 +255,50 @@ bool SoftwareRasterBackend::render(const LayoutResult& layout,
 
     const int32_t cw = layout.transform.canvas_w;
     const int32_t ch = layout.transform.canvas_h;
-    const size_t full_bytes = static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u;
-    if (full_bytes > max_cache_bytes_) {
+    if (cw <= 0 || ch <= 0) {
+        return false;
+    }
+    const uint32_t cstride = aligned_stride_bytes(cw, kSurfaceByteAlign);
+    const int32_t callow_h = aligned_alloc_height(ch);
+    const size_t full_bytes = aligned_surface_bytes(cw, ch, kSurfaceByteAlign);
+    if (full_bytes == 0 || full_bytes > max_cache_bytes_) {
         return false;
     }
 
-    clear_surface(canvas_4k_, cw, ch);
+    clear_surface(canvas_4k_, cw, ch, cstride);
     cache_bytes_ = canvas_4k_.capacity();
 
     for (const auto& cmd : layout.draw_list) {
         switch (cmd.kind) {
         case DrawOpKind::Rect:
-            fill_rect_premul(canvas_4k_, cw, ch, cmd.rect, cmd.fill, cmd.opacity);
+            fill_rect_premul(canvas_4k_, cw, ch, cstride, cmd.rect, cmd.fill, cmd.opacity);
             break;
         case DrawOpKind::RoundedRect:
-            fill_rounded_rect_premul(canvas_4k_, cw, ch, cmd.rect, cmd.radius, cmd.fill, cmd.opacity);
+            fill_rounded_rect_premul(canvas_4k_, cw, ch, cstride, cmd.rect, cmd.radius, cmd.fill, cmd.opacity);
             break;
         case DrawOpKind::FocusRing:
-            stroke_rect_premul(canvas_4k_, cw, ch, cmd.rect, cmd.stroke_width, cmd.stroke, cmd.opacity);
+            stroke_rect_premul(canvas_4k_, cw, ch, cstride, cmd.rect, cmd.stroke_width, cmd.stroke, cmd.opacity);
             break;
         case DrawOpKind::ProgressBar: {
-            fill_rounded_rect_premul(canvas_4k_, cw, ch,
+            fill_rounded_rect_premul(canvas_4k_, cw, ch, cstride,
                                      {cmd.rect.x, cmd.rect.y + cmd.rect.h * 0.3f,
                                       cmd.rect.w, cmd.rect.h * 0.4f},
                                      8.0f, cmd.fill, cmd.opacity);
             float fw = cmd.rect.w * std::max(0.0f, std::min(1.0f, cmd.progress));
             if (fw > 1.0f) {
-                fill_rounded_rect_premul(canvas_4k_, cw, ch,
+                fill_rounded_rect_premul(canvas_4k_, cw, ch, cstride,
                                          {cmd.rect.x, cmd.rect.y + cmd.rect.h * 0.3f,
                                           fw, cmd.rect.h * 0.4f},
                                          8.0f, cmd.stroke, cmd.opacity);
             }
             float knob_x = cmd.rect.x + fw - 18.0f;
-            fill_rounded_rect_premul(canvas_4k_, cw, ch,
+            fill_rounded_rect_premul(canvas_4k_, cw, ch, cstride,
                                      {knob_x, cmd.rect.y + cmd.rect.h * 0.5f - 18.0f, 36.0f, 36.0f},
                                      18.0f, {255, 255, 255, 255}, cmd.opacity);
             break;
         }
         case DrawOpKind::Text:
-            draw_text_premul(canvas_4k_, cw, ch, cmd.rect, cmd.text, cmd.font_size,
+            draw_text_premul(canvas_4k_, cw, ch, cstride, cmd.rect, cmd.text, cmd.font_size,
                              cmd.fill, cmd.opacity, cmd.align);
             break;
         }
@@ -298,19 +308,29 @@ bool SoftwareRasterBackend::render(const LayoutResult& layout,
         (layout.transform.viewport_w == cw && layout.transform.viewport_h == ch)) {
         out_surface.width = cw;
         out_surface.height = ch;
-        out_surface.stride_bytes = static_cast<uint32_t>(cw * 4);
+        out_surface.alloc_height = callow_h;
+        out_surface.stride_bytes = cstride;
+        out_surface.byte_align = static_cast<uint32_t>(kSurfaceByteAlign);
         out_surface.dirty_rect = layout.dirty_canvas_rect;
         out_surface.pixels = canvas_4k_;
     } else {
         int32_t tw = std::max(1, layout.transform.viewport_w);
         int32_t th = std::max(1, layout.transform.viewport_h);
+        uint32_t tstride = aligned_stride_bytes(tw, kSurfaceByteAlign);
+        int32_t talloc_h = aligned_alloc_height(th);
+        size_t tbytes = aligned_surface_bytes(tw, th, kSurfaceByteAlign);
+        if (tbytes == 0 || tbytes > max_cache_bytes_) {
+            return false;
+        }
         out_surface.width = tw;
         out_surface.height = th;
-        out_surface.stride_bytes = static_cast<uint32_t>(tw * 4);
+        out_surface.alloc_height = talloc_h;
+        out_surface.stride_bytes = tstride;
+        out_surface.byte_align = static_cast<uint32_t>(kSurfaceByteAlign);
         out_surface.dirty_rect = {0, 0, tw, th};
-        out_surface.pixels.assign(static_cast<size_t>(tw) * static_cast<size_t>(th) * 4u, 0);
-        downscale_area_premul_bgra(canvas_4k_.data(), cw, ch, static_cast<uint32_t>(cw * 4),
-                                   out_surface.pixels.data(), tw, th, out_surface.stride_bytes);
+        out_surface.pixels.assign(tbytes, 0);
+        downscale_area_premul_bgra(canvas_4k_.data(), cw, ch, cstride,
+                                   out_surface.pixels.data(), tw, th, tstride);
     }
     return true;
 }

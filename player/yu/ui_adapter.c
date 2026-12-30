@@ -3,6 +3,14 @@
  *
  * Bridges the narrow C ABI (player/yu/ui/bridge.h) with MPContext and
  * the dedicated OSDTYPE_YU_UI slot in sub/osd.c + video/out/gpu_next/video.c.
+ *
+ * Batch 1 fixes:
+ * - REV-005: release_layer_box never dereferences handle/ui after destroy.
+ * - REV-006: thread-safe core action queue + yu_ui_mpv_drain_actions executes
+ *   playback (pause, seek, mute, volume, aid, sid, sub-visibility) and discnav
+ *   actions with explicit status feedback.
+ * - REV-048: validates 64-byte alignment and 32-line aligned height before
+ *   wrapping pixels in mp_image_from_buffer and reports failures explicitly.
  */
 
 #include <math.h>
@@ -12,17 +20,20 @@
 
 #include "common/common.h"
 #include "common/msg.h"
+#include "demux/demux.h"
 #include "misc/dispatch.h"
+#include "options/m_property.h"
 #include "options/options.h"
+#include "player/command.h"
 #include "player/core.h"
 #include "player/yu/ui/bridge.h"
 #include "player/yu/yu_worker.h"
+#include "stream/stream.h"
 #include "sub/osd.h"
 #include "sub/osd_state.h"
 #include "video/mp_image.h"
 
 struct yu_ui_layer_ref_box {
-    yu_ui_handle *ui;
     yu_ui_layer_t layer;
 };
 
@@ -32,10 +43,76 @@ static void release_layer_box(void *opaque, uint8_t *data)
     struct yu_ui_layer_ref_box *box = opaque;
     if (!box)
         return;
-    if (box->ui && box->layer.release_fn) {
+    // REV-005: release_fn/release_ctx are self-contained shared_ptr tokens;
+    // never touch MPContext or yu_ui_handle here.
+    if (box->layer.release_fn) {
         box->layer.release_fn(box->layer.release_ctx, &box->layer);
     }
     free(box);
+}
+
+static int parse_disc_nav_action(const char *s)
+{
+    if (!s || !s[0])
+        return -1;
+    if (strcmp(s, "up") == 0)     return STREAM_NAV_UP;
+    if (strcmp(s, "down") == 0)   return STREAM_NAV_DOWN;
+    if (strcmp(s, "left") == 0)   return STREAM_NAV_LEFT;
+    if (strcmp(s, "right") == 0)  return STREAM_NAV_RIGHT;
+    if (strcmp(s, "menu") == 0)   return STREAM_NAV_MENU_ROOT;
+    if (strcmp(s, "title") == 0)  return STREAM_NAV_MENU_TITLE;
+    if (strcmp(s, "select") == 0) return STREAM_NAV_SELECT;
+    if (strcmp(s, "prev") == 0)   return STREAM_NAV_PREV_MENU;
+    if (strcmp(s, "popup") == 0)  return STREAM_NAV_MENU_POPUP;
+    if (strcmp(s, "go_up") == 0)  return STREAM_NAV_GO_UP;
+    if (strcmp(s, "red") == 0)    return STREAM_NAV_KEY_RED;
+    if (strcmp(s, "green") == 0)  return STREAM_NAV_KEY_GREEN;
+    if (strcmp(s, "yellow") == 0) return STREAM_NAV_KEY_YELLOW;
+    if (strcmp(s, "blue") == 0)   return STREAM_NAV_KEY_BLUE;
+    return -1;
+}
+
+static const char *ui_action_kind_name(uint32_t kind)
+{
+    switch (kind) {
+    case YU_UI_ACT_TOGGLE_PAUSE:          return "toggle_pause";
+    case YU_UI_ACT_SEEK_ABSOLUTE:         return "seek_absolute";
+    case YU_UI_ACT_SEEK_RELATIVE:         return "seek_relative";
+    case YU_UI_ACT_SET_VOLUME:            return "set_volume";
+    case YU_UI_ACT_TOGGLE_MUTE:           return "toggle_mute";
+    case YU_UI_ACT_SELECT_AUDIO_TRACK:    return "select_audio_track";
+    case YU_UI_ACT_SELECT_SUB_TRACK:      return "select_sub_track";
+    case YU_UI_ACT_TOGGLE_SUB_VISIBILITY: return "toggle_sub_visibility";
+    case YU_UI_ACT_TOGGLE_FULLSCREEN:     return "toggle_fullscreen";
+    case YU_UI_ACT_DISC_NAV:              return "disc_nav";
+    case YU_UI_ACT_DISC_MOUSE:            return "disc_mouse";
+    case YU_UI_ACT_RETURN_DISC_FOCUS:     return "return_disc_focus";
+    case YU_UI_ACT_BACK:                  return "back";
+    case YU_UI_ACT_EMERGENCY_EXIT:        return "emergency_exit";
+    case YU_UI_ACT_APPLY_SETTING:         return "apply_setting";
+    case YU_UI_ACT_PERSIST_PREFERENCE:    return "persist_preference";
+    default:                              return "none";
+    }
+}
+
+static bool is_core_executable_action(uint32_t kind)
+{
+    switch (kind) {
+    case YU_UI_ACT_TOGGLE_PAUSE:
+    case YU_UI_ACT_SEEK_ABSOLUTE:
+    case YU_UI_ACT_SEEK_RELATIVE:
+    case YU_UI_ACT_SET_VOLUME:
+    case YU_UI_ACT_TOGGLE_MUTE:
+    case YU_UI_ACT_SELECT_AUDIO_TRACK:
+    case YU_UI_ACT_SELECT_SUB_TRACK:
+    case YU_UI_ACT_TOGGLE_SUB_VISIBILITY:
+    case YU_UI_ACT_DISC_NAV:
+    case YU_UI_ACT_DISC_MOUSE:
+    case YU_UI_ACT_RETURN_DISC_FOCUS:
+        return true;
+    default:
+        return false;
+    }
 }
 
 static void on_ui_post_action(void *user_data, const yu_ui_action_t *action)
@@ -66,7 +143,160 @@ static void on_ui_post_action(void *user_data, const yu_ui_action_t *action)
         snprintf(pa->kind, sizeof(pa->kind), "%s", app_kind);
         pa->preference_revision = yu->preference_revision;
     }
+
+    // REV-006: enqueue core-owned playback & disc-navigation actions for real execution.
+    if (is_core_executable_action(action->kind) && yu->ui_action_lock_init) {
+        mp_mutex_lock(&yu->ui_action_lock);
+        if (yu->ui_action_count < YU_UI_ACTION_QUEUE_CAP) {
+            struct yu_queued_ui_action *q = &yu->ui_action_queue[yu->ui_action_tail];
+            memset(q, 0, sizeof(*q));
+            q->sequence = action->sequence ? action->sequence : yu->ui_last_action_count;
+            q->kind = action->kind;
+            q->int_arg = action->int_arg;
+            q->value = action->value;
+            q->x = action->x;
+            q->y = action->y;
+            snprintf(q->key, sizeof(q->key), "%s", action->key);
+            snprintf(q->str_arg, sizeof(q->str_arg), "%s", action->str_arg);
+            yu->ui_action_tail = (yu->ui_action_tail + 1) % YU_UI_ACTION_QUEUE_CAP;
+            yu->ui_action_count++;
+        } else {
+            yu->ui_actions_dropped++;
+        }
+        mp_mutex_unlock(&yu->ui_action_lock);
+    }
+
     mp_wakeup_core(mpctx);
+}
+
+static bool execute_single_ui_action(struct MPContext *mpctx,
+                                     const struct yu_queued_ui_action *act)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    switch (act->kind) {
+    case YU_UI_ACT_TOGGLE_PAUSE: {
+        struct m_property_switch_arg sarg = { .inc = 1, .wrap = true };
+        int r = mp_property_do("pause", M_PROPERTY_SWITCH, &sarg, mpctx);
+        return r == M_PROPERTY_OK;
+    }
+    case YU_UI_ACT_SEEK_RELATIVE: {
+        if (!mpctx->demuxer)
+            return false;
+        queue_seek(mpctx, MPSEEK_RELATIVE, act->value, MPSEEK_DEFAULT, 0);
+        return true;
+    }
+    case YU_UI_ACT_SEEK_ABSOLUTE: {
+        if (!mpctx->demuxer)
+            return false;
+        double target = act->value < 0.0 ? 0.0 : act->value;
+        queue_seek(mpctx, MPSEEK_ABSOLUTE, target, MPSEEK_EXACT, 0);
+        return true;
+    }
+    case YU_UI_ACT_TOGGLE_MUTE: {
+        struct m_property_switch_arg sarg = { .inc = 1, .wrap = true };
+        int r = mp_property_do("mute", M_PROPERTY_SWITCH, &sarg, mpctx);
+        return r == M_PROPERTY_OK;
+    }
+    case YU_UI_ACT_SET_VOLUME: {
+        double vol = act->value;
+        if (vol < 0.0) vol = 0.0;
+        if (vol > 130.0) vol = 130.0;
+        int r = mp_property_do("volume", M_PROPERTY_SET, &vol, mpctx);
+        return r == M_PROPERTY_OK;
+    }
+    case YU_UI_ACT_SELECT_AUDIO_TRACK: {
+        int64_t aid = act->int_arg;
+        int r = mp_property_do("aid", M_PROPERTY_SET, &aid, mpctx);
+        return r == M_PROPERTY_OK;
+    }
+    case YU_UI_ACT_SELECT_SUB_TRACK: {
+        int64_t sid = act->int_arg;
+        int r = mp_property_do("sid", M_PROPERTY_SET, &sid, mpctx);
+        return r == M_PROPERTY_OK;
+    }
+    case YU_UI_ACT_TOGGLE_SUB_VISIBILITY: {
+        struct m_property_switch_arg sarg = { .inc = 1, .wrap = true };
+        int r = mp_property_do("sub-visibility", M_PROPERTY_SWITCH, &sarg, mpctx);
+        return r == M_PROPERTY_OK;
+    }
+    case YU_UI_ACT_RETURN_DISC_FOCUS: {
+        snprintf(yu->disc_focus_owner, sizeof(yu->disc_focus_owner), "disc");
+        return true;
+    }
+    case YU_UI_ACT_DISC_NAV: {
+        int nav_act = parse_disc_nav_action(act->str_arg);
+        if (nav_act < 0)
+            return false;
+        struct stream *s = disc_nav_get_stream(mpctx);
+        if (!s)
+            return false;
+        struct stream_nav_cmd nc = { .action = nav_act };
+        if (stream_control(s, STREAM_CTRL_NAV_CMD, &nc) < 1)
+            return false;
+        if (mpctx->demuxer && stream_nav_action_activates(nav_act))
+            demux_drive_nav(mpctx->demuxer);
+        return true;
+    }
+    case YU_UI_ACT_DISC_MOUSE: {
+        struct stream *s = disc_nav_get_stream(mpctx);
+        if (!s)
+            return false;
+        struct stream_nav_state pre = {0};
+        stream_control(s, STREAM_CTRL_GET_NAV_STATE, &pre);
+        if (pre.src_w <= 0 || pre.src_h <= 0)
+            return false;
+        int nav_act = (strcmp(act->str_arg, "click") == 0)
+            ? STREAM_NAV_MOUSE_CLICK : STREAM_NAV_MOUSE_MOVE;
+        struct stream_nav_cmd nc = {
+            .action = nav_act,
+            .x = (int)(act->x * pre.src_w),
+            .y = (int)(act->y * pre.src_h),
+        };
+        if (stream_control(s, STREAM_CTRL_NAV_CMD, &nc) < 1)
+            return false;
+        if (mpctx->demuxer && stream_nav_action_activates(nav_act))
+            demux_drive_nav(mpctx->demuxer);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+void yu_ui_mpv_drain_actions(struct MPContext *mpctx)
+{
+    if (!mpctx || !mpctx->yu_session || !mpctx->yu_session->ui_action_lock_init)
+        return;
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    struct yu_queued_ui_action batch[YU_UI_ACTION_QUEUE_CAP];
+    int count = 0;
+
+    mp_mutex_lock(&yu->ui_action_lock);
+    while (yu->ui_action_count > 0 && count < YU_UI_ACTION_QUEUE_CAP) {
+        batch[count++] = yu->ui_action_queue[yu->ui_action_head];
+        yu->ui_action_head = (yu->ui_action_head + 1) % YU_UI_ACTION_QUEUE_CAP;
+        yu->ui_action_count--;
+    }
+    mp_mutex_unlock(&yu->ui_action_lock);
+
+    if (count == 0)
+        return;
+
+    for (int i = 0; i < count; i++) {
+        bool ok = execute_single_ui_action(mpctx, &batch[i]);
+        snprintf(yu->ui_last_executed_action, sizeof(yu->ui_last_executed_action),
+                 "%s", ui_action_kind_name(batch[i].kind));
+        if (ok) {
+            yu->ui_actions_executed++;
+            snprintf(yu->ui_last_action_status, sizeof(yu->ui_last_action_status), "executed");
+        } else {
+            yu->ui_actions_failed++;
+            snprintf(yu->ui_last_action_status, sizeof(yu->ui_last_action_status), "failed");
+            MP_WARN(mpctx, "yu-ui action '%s' (seq=%" PRIu64 ") failed\n",
+                    yu->ui_last_executed_action, batch[i].sequence);
+        }
+    }
+    yu_session_bump_revision(mpctx);
 }
 
 static void on_ui_request_redraw(void *user_data, uint64_t deadline_monotonic_us)
@@ -122,7 +352,7 @@ void yu_ui_mpv_uninit(struct MPContext *mpctx)
     struct yu_session_ctx *yu = mpctx->yu_session;
 
     // Clear OSDTYPE_YU_UI first so OSD/VO drops its mp_image reference and calls
-    // release_layer_box -> yu_ui_release_layer before engine teardown.
+    // release_layer_box -> self_contained_layer_release before engine teardown.
     if (mpctx->osd) {
         osd_set_bitmaps(mpctx->osd, OSDTYPE_YU_UI, NULL);
     }
@@ -199,6 +429,17 @@ void yu_ui_mpv_sync_osd(struct MPContext *mpctx)
         return;
     }
 
+    // REV-048: verify buffer meets mp_image_get_alloc_size (32-line align + stride_align).
+    int align = layer.byte_align > 0 ? (int)layer.byte_align : YU_UI_BUFFER_BYTE_ALIGN;
+    int req_size = mp_image_get_alloc_size(IMGFMT_BGRA, layer.src_rect.w, layer.src_rect.h, align);
+    if (req_size < 0 || layer.byte_length < (uint64_t)req_size) {
+        MP_ERR(mpctx, "yu-ui layer %dx%d buffer too small (got=%" PRIu64 " need=%d align=%d)\n",
+               layer.src_rect.w, layer.src_rect.h, layer.byte_length, req_size, align);
+        if (layer.release_fn)
+            layer.release_fn(layer.release_ctx, &layer);
+        return;
+    }
+
     // Wrap immutable premultiplied BGRA pixels with zero-copy refcount release.
     struct yu_ui_layer_ref_box *box = calloc(1, sizeof(*box));
     if (!box) {
@@ -206,14 +447,15 @@ void yu_ui_mpv_sync_osd(struct MPContext *mpctx)
             layer.release_fn(layer.release_ctx, &layer);
         return;
     }
-    box->ui = yu->ui;
     box->layer = layer;
 
     struct mp_image *mpi = mp_image_from_buffer(
-        IMGFMT_BGRA, layer.src_rect.w, layer.src_rect.h, 1,
+        IMGFMT_BGRA, layer.src_rect.w, layer.src_rect.h, align,
         (uint8_t *)layer.pixels, (int)layer.byte_length,
         box, release_layer_box);
     if (!mpi) {
+        MP_ERR(mpctx, "mp_image_from_buffer failed for yu-ui %dx%d (bytes=%" PRIu64 " align=%d)\n",
+               layer.src_rect.w, layer.src_rect.h, layer.byte_length, align);
         release_layer_box(box, NULL);
         return;
     }

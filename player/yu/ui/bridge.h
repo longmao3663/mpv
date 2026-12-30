@@ -17,9 +17,14 @@ extern "C" {
 #endif
 
 #define YU_UI_ABI_MAJOR 1u
-#define YU_UI_ABI_MINOR 0u
+#define YU_UI_ABI_MINOR 1u
 #define YU_UI_PACK_VERSION(maj, min) (((uint32_t)(maj) << 16) | (uint32_t)(min))
 #define YU_UI_ABI_VERSION YU_UI_PACK_VERSION(YU_UI_ABI_MAJOR, YU_UI_ABI_MINOR)
+
+/* Maximum 64-char session ID + mandatory trailing NUL terminator (REV-027). */
+#define YU_UI_SESSION_ID_BUF_SIZE 65
+#define YU_UI_BUFFER_BYTE_ALIGN   64
+#define YU_UI_BUFFER_HEIGHT_ALIGN 32
 
 #define YU_UI_CANVAS_WIDTH  3840
 #define YU_UI_CANVAS_HEIGHT 2160
@@ -209,7 +214,7 @@ typedef struct yu_ui_config {
     uint8_t reduce_motion;
     uint8_t high_contrast;
     uint8_t reserved[2];
-    char session_id[64];
+    char session_id[YU_UI_SESSION_ID_BUF_SIZE];
     char locale[32];
     yu_ui_callbacks_t callbacks;
 } yu_ui_config_t;
@@ -266,7 +271,7 @@ typedef struct yu_ui_state_snapshot {
     yu_ui_track_info_t audio_tracks[YU_UI_MAX_TRACKS];
     yu_ui_track_info_t sub_tracks[YU_UI_MAX_TRACKS];
 
-    char session_id[64];
+    char session_id[YU_UI_SESSION_ID_BUF_SIZE];
     char title[192];
     char chapter_title[96];
     char source_kind[32];
@@ -342,7 +347,7 @@ struct yu_ui_layer {
     uint32_t struct_size;
     uint32_t abi_version;
 
-    char session_id[64];
+    char session_id[YU_UI_SESSION_ID_BUF_SIZE];
     uint64_t timeline_epoch;
     uint64_t output_epoch;
     uint64_t geometry_revision;
@@ -362,6 +367,8 @@ struct yu_ui_layer {
 
     uint32_t format;        /* yu_ui_pixel_format_t */
     uint32_t stride_bytes;
+    uint32_t byte_align;
+    int32_t alloc_height;
     uint64_t byte_length;
     uint8_t premultiplied;
     uint8_t reserved[3];
@@ -410,6 +417,8 @@ typedef struct yu_ui_stats {
 
 yu_ui_status_t yu_ui_create(const yu_ui_config_t *config, yu_ui_handle **out_handle);
 void yu_ui_destroy(yu_ui_handle *handle);
+/* Bounded teardown helper (used by core and ASan timeout tests; REV-005). */
+void yu_ui_destroy_with_timeout_ms(yu_ui_handle *handle, uint32_t timeout_ms);
 
 yu_ui_status_t yu_ui_publish_state(yu_ui_handle *handle,
                                    const yu_ui_state_snapshot_t *snapshot);
@@ -434,6 +443,11 @@ yu_ui_status_t yu_ui_tick(yu_ui_handle *handle, uint64_t now_monotonic_us);
 
 /* Test/diagnostic hook: verifies C++ exception boundary conversion to status code. */
 yu_ui_status_t yu_ui_test_fault_boundary(yu_ui_handle *handle, int32_t fault_mode);
+/* Test/diagnostic hook: reports single-render-thread invariant & active VO borrows. */
+yu_ui_status_t yu_ui_test_get_diagnostics(yu_ui_handle *handle,
+                                          uint64_t *out_render_thread_violations,
+                                          uint64_t *out_active_vo_refs,
+                                          int32_t *out_last_thread_error);
 
 #ifdef __cplusplus
 }

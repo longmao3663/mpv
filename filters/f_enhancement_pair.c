@@ -54,6 +54,7 @@ struct priv {
     enum dv_pair_mode pair_mode;
     bool poc_whitelisted;
     uint64_t current_epoch;
+    struct mp_enhancement_pair_context pair_ctx;
 
     // Single lock-protected wakeup timer thread.
     mp_mutex wait_lock;
@@ -127,22 +128,34 @@ static bool timer_take_expired(struct priv *p)
     return expired;
 }
 
-static struct dv_frame_identity build_frame_id(const struct mp_image *img,
+static struct dv_frame_identity build_frame_id(const struct priv *p,
+                                               const struct mp_image *img,
                                                enum dv_layer_role fallback_role)
 {
     if (img->dv_id_valid) {
         struct dv_frame_identity id = img->dv_id;
         if (id.layer_role == DV_LAYER_UNKNOWN)
             id.layer_role = (uint8_t)fallback_role;
+        // REV-008: fill missing/unset group revision from active pair context
+        // instead of leaving 0 wildcard when an authoritative group is bound.
+        if (p && p->pair_ctx.active) {
+            if (id.stream_group_revision == 0 && p->pair_ctx.stream_group_revision != 0)
+                id.stream_group_revision = p->pair_ctx.stream_group_revision;
+            if (id.source_segment == 0 && p->pair_ctx.source_segment != 0)
+                id.source_segment = p->pair_ctx.source_segment;
+            if (id.timeline_epoch == 0 && p->pair_ctx.timeline_epoch != 0)
+                id.timeline_epoch = p->pair_ctx.timeline_epoch;
+        }
         if (img->dovi_pair_corrupt)
             id.flags |= DV_ID_CORRUPT;
         return id;
     }
+    const bool have_ctx = p && p->pair_ctx.active;
     struct dv_frame_identity id = {
-        .session_id = 1,
-        .timeline_epoch = 1,
-        .source_segment = 1,
-        .stream_group_revision = 0,
+        .session_id = have_ctx && p->pair_ctx.session_id ? p->pair_ctx.session_id : 1,
+        .timeline_epoch = have_ctx ? p->pair_ctx.timeline_epoch : (p ? p->current_epoch : 1),
+        .source_segment = have_ctx ? p->pair_ctx.source_segment : 1,
+        .stream_group_revision = have_ctx ? p->pair_ctx.stream_group_revision : 0,
         .decode_gen = 1,
         .au_id = img->dovi_au_id,
         .raw_pts = DV_RAW_PTS_INVALID,
@@ -268,9 +281,9 @@ static void pair_process(struct mp_filter *f)
         struct dv_frame_identity bl_ids[QUEUE_MAX];
         struct dv_frame_identity el_ids[QUEUE_MAX];
         for (int i = 0; i < p->num_bl_pending; i++)
-            bl_ids[i] = build_frame_id(p->bl_pending[i], DV_LAYER_BL);
+            bl_ids[i] = build_frame_id(p, p->bl_pending[i], DV_LAYER_BL);
         for (int i = 0; i < p->num_el_pending; i++)
-            el_ids[i] = build_frame_id(p->el_pending[i], DV_LAYER_EL);
+            el_ids[i] = build_frame_id(p, p->el_pending[i], DV_LAYER_EL);
 
         bool el_possible = !p->el_eof;
         bool expired = timer_take_expired(p);
@@ -311,8 +324,8 @@ static void pair_process(struct mp_filter *f)
             struct mp_image *el = p->el_pending[act.el_index];
             MP_TARRAY_REMOVE_AT(p->el_pending, p->num_el_pending, act.el_index);
             struct mp_image *bl = take_head(&p->bl_pending, &p->num_bl_pending);
-            struct dv_frame_identity bl_id = build_frame_id(bl, DV_LAYER_BL);
-            struct dv_frame_identity el_id = build_frame_id(el, DV_LAYER_EL);
+            struct dv_frame_identity bl_id = build_frame_id(p, bl, DV_LAYER_BL);
+            struct dv_frame_identity el_id = build_frame_id(p, el, DV_LAYER_EL);
             struct dv_pair_decision decision = dv_pair_decide(
                 p->pair_mode, p->poc_whitelisted, NULL, &bl_id, &el_id, &p->shadow);
 
@@ -373,7 +386,7 @@ static void pair_process(struct mp_filter *f)
             if (act.drain_el)
                 drain_all_el(p);
             struct mp_image *bl = take_head(&p->bl_pending, &p->num_bl_pending);
-            struct dv_frame_identity bl_id = build_frame_id(bl, DV_LAYER_BL);
+            struct dv_frame_identity bl_id = build_frame_id(p, bl, DV_LAYER_BL);
             struct dv_pair_decision decision = {
                 .paired = false,
                 .key_kind = DV_PAIR_KEY_NONE,
@@ -407,6 +420,22 @@ static void pair_reset(struct mp_filter *f)
     drain_all_el(p);
     p->bl_eof = false;
     p->el_eof = false;
+}
+
+void mp_enhancement_pair_set_context(struct mp_filter *f,
+                                     const struct mp_enhancement_pair_context *ctx)
+{
+    if (!f || !ctx)
+        return;
+    struct priv *p = f->priv;
+    bool epoch_changed = p->pair_ctx.active && ctx->active &&
+        (p->pair_ctx.timeline_epoch != ctx->timeline_epoch ||
+         p->pair_ctx.stream_group_revision != ctx->stream_group_revision);
+    p->pair_ctx = *ctx;
+    if (ctx->active && ctx->timeline_epoch != 0)
+        p->current_epoch = ctx->timeline_epoch;
+    if (epoch_changed)
+        pair_reset(f);
 }
 
 void mp_enhancement_pair_reinit_hwdec(struct mp_filter *f)

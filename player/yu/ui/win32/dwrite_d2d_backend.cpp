@@ -37,7 +37,19 @@ DWriteD2DBackend::DWriteD2DBackend(uint64_t max_cache_bytes, float ref_white_nit
     : max_cache_bytes_(max_cache_bytes), ref_white_nits_(ref_white_nits) {}
 
 DWriteD2DBackend::~DWriteD2DBackend() {
+    shutdown();
+}
+
+void DWriteD2DBackend::shutdown() {
     text_cache_.clear();
+    brush_.Reset();
+    rt_.Reset();
+    wic_bitmap_.Reset();
+    wic_factory_.Reset();
+    dwrite_factory_.Reset();
+    d2d_factory_.Reset();
+    cache_bytes_ = 0;
+    ready_ = false;
 }
 
 void DWriteD2DBackend::set_locale(const std::string& locale) {
@@ -208,7 +220,12 @@ bool DWriteD2DBackend::render(const LayoutResult& layout, RasterSurface& out_sur
     }
 
     if (pushed_clip) rt_->PopAxisAlignedClip();
-    if (FAILED(rt_->EndDraw())) return false;
+    HRESULT end_hr = rt_->EndDraw();
+    if (end_hr == D2DERR_RECREATE_TARGET) {
+        shutdown(); // REV-021: cleanly drop target so next render recreates on UI thread.
+        return false;
+    }
+    if (FAILED(end_hr)) return false;
 
     WICRect lock_rc{0, 0, YU_UI_CANVAS_WIDTH, YU_UI_CANVAS_HEIGHT};
     Microsoft::WRL::ComPtr<IWICBitmapLock> lock;
@@ -216,17 +233,42 @@ bool DWriteD2DBackend::render(const LayoutResult& layout, RasterSurface& out_sur
         return false;
     }
 
-    UINT stride = 0, buf_sz = 0;
+    UINT src_stride = 0, buf_sz = 0;
     BYTE* ptr = nullptr;
-    if (FAILED(lock->GetStride(&stride)) || FAILED(lock->GetDataPointer(&buf_sz, &ptr))) {
+    if (FAILED(lock->GetStride(&src_stride)) || FAILED(lock->GetDataPointer(&buf_sz, &ptr)) ||
+        !ptr || src_stride < static_cast<UINT>(YU_UI_CANVAS_WIDTH) * 4u) {
+        return false;
+    }
+    const size_t min_src_bytes = static_cast<size_t>(src_stride) *
+                                 static_cast<size_t>(YU_UI_CANVAS_HEIGHT);
+    if (buf_sz < min_src_bytes) {
+        return false;
+    }
+
+    // REV-048: always allocate 32-line aligned height + 64-byte alignment headroom
+    // so mp_image_from_buffer(IMGFMT_BGRA, 3840, 2160, 64, ...) never fails with NULL.
+    const uint32_t dst_stride = SoftwareRasterBackend::aligned_stride_bytes(
+        YU_UI_CANVAS_WIDTH, SoftwareRasterBackend::kSurfaceByteAlign);
+    const int32_t dst_alloc_h = SoftwareRasterBackend::aligned_alloc_height(YU_UI_CANVAS_HEIGHT);
+    const size_t dst_total = SoftwareRasterBackend::aligned_surface_bytes(
+        YU_UI_CANVAS_WIDTH, YU_UI_CANVAS_HEIGHT, SoftwareRasterBackend::kSurfaceByteAlign);
+    if (dst_total == 0 || dst_total > max_cache_bytes_) {
         return false;
     }
 
     out_surface.width = YU_UI_CANVAS_WIDTH;
     out_surface.height = YU_UI_CANVAS_HEIGHT;
-    out_surface.stride_bytes = stride;
+    out_surface.alloc_height = dst_alloc_h;
+    out_surface.stride_bytes = dst_stride;
+    out_surface.byte_align = static_cast<uint32_t>(SoftwareRasterBackend::kSurfaceByteAlign);
     out_surface.dirty_rect = layout.dirty_canvas_rect;
-    out_surface.pixels.assign(ptr, ptr + buf_sz);
+    out_surface.pixels.assign(dst_total, 0);
+    const size_t row_copy = static_cast<size_t>(YU_UI_CANVAS_WIDTH) * 4u;
+    for (int32_t y = 0; y < YU_UI_CANVAS_HEIGHT; ++y) {
+        std::memcpy(out_surface.pixels.data() + static_cast<size_t>(y) * dst_stride,
+                    ptr + static_cast<size_t>(y) * src_stride,
+                    row_copy);
+    }
     return true;
 }
 

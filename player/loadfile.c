@@ -53,6 +53,7 @@
 #include "filters/f_lavfi.h"
 #include "filters/filter_internal.h"
 #include "demux/demux.h"
+#include "demux/disc_groups.h"
 #include "stream/stream.h"
 #include "sub/dec_sub.h"
 #include "external_files.h"
@@ -1674,9 +1675,45 @@ void update_vo_chain_el_pair(struct MPContext *mpctx)
     if (!mpctx->vo_chain || !mpctx->vo_chain->filter)
         return;
     struct track *track = mpctx->current_track[0][STREAM_VIDEO];
-    uint64_t group_rev = mpctx->yu_session ? mpctx->yu_session->disc_group_rev : 0;
-    mp_output_chain_set_el_stream_rev(mpctx->vo_chain->filter,
-        track ? sh_stream_dependent_sibling(track->stream) : NULL, group_rev);
+    struct sh_stream *el_sh = track ? sh_stream_dependent_sibling(track->stream) : NULL;
+
+    // REV-008: pull authoritative dynamic stream group decision from demux_disc
+    // and propagate real timeline_epoch / source_segment / stream_group_revision
+    // into both yu_session and f_enhancement_pair.
+    struct disc_group_snapshot gsnap = {0};
+    bool have_gsnap = mpctx->demuxer && demux_disc_get_group_snapshot(mpctx->demuxer, &gsnap);
+    uint64_t group_rev = have_gsnap ? gsnap.stream_group_revision
+                       : (mpctx->yu_session ? mpctx->yu_session->disc_group_rev : 0);
+    uint64_t src_seg = have_gsnap ? gsnap.source_segment
+                     : (mpctx->yu_session ? mpctx->yu_session->disc_source_segment : 1);
+    uint64_t timeline_epoch = mpctx->yu_session ? mpctx->yu_session->timeline_epoch : 1;
+
+    if (have_gsnap && mpctx->yu_session) {
+        struct yu_session_ctx *yu = mpctx->yu_session;
+        yu->disc_group_rev = gsnap.stream_group_revision;
+        yu->disc_source_segment = gsnap.source_segment;
+        yu->disc_bl_pid = gsnap.bl_pid;
+        yu->disc_el_pid = gsnap.el_pid;
+        yu->disc_selected_confirmed = gsnap.selected_confirmed;
+        yu->video_stream_group_rev = gsnap.stream_group_revision;
+        snprintf(yu->disc_dep_source, sizeof(yu->disc_dep_source), "%s",
+                 gsnap.dependency_source == DISC_DEP_PMT_EXPLICIT ? "pmt_explicit"
+                 : (gsnap.dependency_source == DISC_DEP_DISC_DV_STREAMS ? "disc_dv_streams" : "none"));
+        snprintf(yu->disc_group_confidence, sizeof(yu->disc_group_confidence), "%s",
+                 gsnap.confidence == DISC_CONF_CONFIRMED ? "confirmed"
+                 : (gsnap.confidence == DISC_CONF_CONFLICT ? "conflict"
+                 : (gsnap.confidence == DISC_CONF_PENDING ? "pending" : "none")));
+        if (gsnap.degrade_reason[0]) {
+            snprintf(yu->disc_degrade_reason, sizeof(yu->disc_degrade_reason),
+                     "%s", gsnap.degrade_reason);
+        }
+        // Block EL pairing whenever the group resolver reports an explicit conflict.
+        if (gsnap.confidence == DISC_CONF_CONFLICT)
+            el_sh = NULL;
+    }
+
+    mp_output_chain_set_el_stream_ctx(mpctx->vo_chain->filter,
+                                      el_sh, timeline_epoch, src_seg, group_rev);
 }
 
 void update_lavfi_complex(struct MPContext *mpctx)
