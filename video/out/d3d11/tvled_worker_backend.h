@@ -55,7 +55,10 @@ struct yu_tvled_source_frame {
     uint32_t height;
     enum yu_tvled_surface_format format;
     bool read_only;
-    bool has_overlay;             /* P5A pure-video path: always false */
+    bool has_overlay;             /* P5A pure-video: false; P6 source-domain compose: allowed */
+    bool is_pause_redraw;         /* P6A same-frame pause redraw */
+    uint64_t layer_revision;
+    uint64_t redraw_seq;
     const float *rgba32f_ro;
     size_t rgba32f_floats;
 };
@@ -66,6 +69,7 @@ struct yu_tvled_carrier_surface {
     uint32_t width;
     uint32_t height;
     uint32_t packet_count;
+    bool packed;                  /* true once pack_reconstructed completes; post-pack draws forbidden */
     uint8_t *bgra8;               /* caller-owned or backend-managed buffer */
     size_t bgra8_bytes;
 };
@@ -74,6 +78,9 @@ struct yu_tvled_backend {
     uint64_t output_epoch;
     uint64_t swapchain_id;
     bool pure_video_only;         /* P5A true: rejects same-PTS duplicate submits */
+    bool allow_source_domain_overlay; /* P6 true: pre-pack source-domain compose + pause redraw */
+    bool post_pack_draw_forbidden;/* ALWAYS true: forbids scaling/blend/ICC/dither/OSD on carrier */
+    uint64_t post_pack_draw_rejected;
     uint32_t last_error_code;
     char last_error[96];
 };
@@ -81,6 +88,16 @@ struct yu_tvled_backend {
 void yu_tvled_backend_init(struct yu_tvled_backend *b,
                            uint64_t output_epoch,
                            uint64_t swapchain_id);
+
+/* Enable P6 pre-pack source-domain overlay & same-frame pause redraw mode.
+ * Post-pack draws on the packed tvled_carrier.hlsl texture remain strictly forbidden. */
+void yu_tvled_backend_enable_p6_overlay(struct yu_tvled_backend *b, bool enable);
+
+/* Explicit contract guard: rejects any scaling, blending, ICC, dither, or ordinary OSD
+ * draw attempted on an already-packed carrier surface. */
+bool yu_tvled_carrier_allow_post_pack_draw(struct yu_tvled_backend *b,
+                                           const struct yu_tvled_carrier_surface *carrier,
+                                           const char *op_name);
 
 void yu_tvled_backend_rebind_epoch(struct yu_tvled_backend *b,
                                    uint64_t new_output_epoch,

@@ -192,6 +192,7 @@ sources = files(
     'player/yu/audio_plan.c',
     'player/yu/output_manager.c',
     'player/yu/longplay_telemetry.c',
+    'player/yu/overlay_compose.c',
     'video/out/d3d11/tvled_worker_backend.c',
 
     ## clipboard

@@ -155,4 +155,15 @@ bool bd_segments_are_seamless(const struct bd_seg_record *prev,
 bool bd_same_pair_segment(const struct bd_seg_record *a,
                           const struct bd_seg_record *b);
 
+/* P6B disc overlay & mode transition helpers (04 §4.4, 05 §5.5). */
+enum bd_pg_source {
+    BD_PG_SRC_NONE = 0,
+    BD_PG_SRC_DEMUX,
+    BD_PG_SRC_BDJ_ARGB,
+};
+
+enum bd_pg_source bd_select_pg_source(bool demux_pg_active, bool bdj_argb_carries_pg);
+bool bd_popup_triggers_mode_switch(void);
+bool bd_disc_layer_inherits_ui_ref_white(void);
+
 #endif /* MPV_STREAM_BLURAY_STATE_H */

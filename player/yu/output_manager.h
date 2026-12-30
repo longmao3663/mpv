@@ -139,6 +139,9 @@ struct yu_present_key {
     uint64_t present_seq;
     uint64_t swapchain_id;
     int64_t source_pts_us;
+    uint64_t layer_revision;
+    uint64_t redraw_seq;
+    bool is_pause_redraw;
 };
 
 struct yu_present_fence {
@@ -149,6 +152,8 @@ struct yu_present_fence {
     uint64_t last_committed_picture_id;
     int64_t last_committed_pts_us;
     uint64_t last_committed_output_epoch;
+    uint64_t last_committed_layer_revision;
+    uint64_t last_committed_redraw_seq;
     uint64_t next_present_seq;
     bool metadata_committed_last;
 };

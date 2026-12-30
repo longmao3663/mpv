@@ -289,6 +289,8 @@ static void invalidate_fence(struct yu_output_manager *mgr)
     mgr->fence.has_last_committed = false;
     mgr->fence.last_committed_picture_id = 0;
     mgr->fence.last_committed_pts_us = 0;
+    mgr->fence.last_committed_layer_revision = 0;
+    mgr->fence.last_committed_redraw_seq = 0;
     memset(&mgr->fence.pending, 0, sizeof(mgr->fence.pending));
 }
 
@@ -601,12 +603,30 @@ bool yu_output_mgr_stage_present(struct yu_output_manager *mgr,
         if (out_err) *out_err = "invalid_picture_or_swapchain";
         return false;
     }
-    if (pure_video_strict_pts && mgr->fence.has_last_committed &&
+    if (mgr->fence.has_last_committed &&
         mgr->fence.last_committed_output_epoch == key->output_epoch) {
-        if (key->picture_id <= mgr->fence.last_committed_picture_id ||
-            key->source_pts_us <= mgr->fence.last_committed_pts_us) {
-            if (out_err) *out_err = "duplicate_or_regressed_pts_pure_video";
-            return false;
+        if (pure_video_strict_pts) {
+            if (key->picture_id <= mgr->fence.last_committed_picture_id ||
+                key->source_pts_us <= mgr->fence.last_committed_pts_us) {
+                if (out_err) *out_err = "duplicate_or_regressed_pts_pure_video";
+                return false;
+            }
+        } else {
+            /* P6A (05 §5.6): Allow same-frame pause redraw ONLY when (picture_id, pts)
+             * equal the last committed frame AND layer_revision or redraw_seq strictly
+             * increases. Still strictly reject regressed/out-of-order new video frames. */
+            if (key->picture_id == mgr->fence.last_committed_picture_id &&
+                key->source_pts_us == mgr->fence.last_committed_pts_us) {
+                if (key->layer_revision <= mgr->fence.last_committed_layer_revision &&
+                    key->redraw_seq <= mgr->fence.last_committed_redraw_seq) {
+                    if (out_err) *out_err = "duplicate_same_pts_no_layer_change";
+                    return false;
+                }
+            } else if (key->picture_id <= mgr->fence.last_committed_picture_id ||
+                       key->source_pts_us <= mgr->fence.last_committed_pts_us) {
+                if (out_err) *out_err = "regressed_or_out_of_order_frame";
+                return false;
+            }
         }
     }
 
@@ -629,7 +649,9 @@ static bool keys_equal(const struct yu_present_key *a, const struct yu_present_k
            a->picture_id == b->picture_id &&
            a->present_seq == b->present_seq &&
            a->swapchain_id == b->swapchain_id &&
-           a->source_pts_us == b->source_pts_us;
+           a->source_pts_us == b->source_pts_us &&
+           a->layer_revision == b->layer_revision &&
+           a->redraw_seq == b->redraw_seq;
 }
 
 struct yu_present_finish_result yu_output_mgr_finish_present(
@@ -690,6 +712,8 @@ struct yu_present_finish_result yu_output_mgr_finish_present(
     mgr->fence.last_committed_picture_id = ack_key->picture_id;
     mgr->fence.last_committed_pts_us = ack_key->source_pts_us;
     mgr->fence.last_committed_output_epoch = ack_key->output_epoch;
+    mgr->fence.last_committed_layer_revision = ack_key->layer_revision;
+    mgr->fence.last_committed_redraw_seq = ack_key->redraw_seq;
     mgr->fence.metadata_committed_last = true;
     mgr->present_result = YU_PRESENT_ACCEPTED;
     res.ok = true;

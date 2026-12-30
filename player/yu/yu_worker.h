@@ -19,6 +19,7 @@
 #include "player/yu/audio_plan.h"
 #include "player/yu/longplay_telemetry.h"
 #include "player/yu/output_manager.h"
+#include "player/yu/overlay_compose.h"
 #include "video/dv_core/decode_policy.h"
 #include "video/dv_core/param_catalog.h"
 #include "video/dv_core/policy.h"
@@ -203,6 +204,12 @@ struct yu_session_ctx {
 
     // P5C Longplay W-04 telemetry & W-05 decoupled recovery audit
     struct yu_longplay_telemetry longplay;
+
+    // P6A+P6B Source-domain overlay compose, pause redraw & mode transitions
+    struct yu_overlay_compose_ctx overlay_compose;
+    float *overlay_sim_src_buf;
+    uint32_t overlay_sim_w;
+    uint32_t overlay_sim_h;
 };
 
 // Validation helpers
@@ -270,6 +277,7 @@ void yu_build_longplay_telemetry_node(struct MPContext *mpctx,
                                       bool include_frames,
                                       size_t max_frames,
                                       struct mpv_node *out);
+void yu_build_overlay_compose_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node *out);
 

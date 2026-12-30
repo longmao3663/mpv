@@ -47,6 +47,7 @@ static const char *const kSupportedCaps[] = {
     "cinema_audio_v1",
     "display_output_v1",
     "longplay_telemetry_v1",
+    "overlay_compose_v1",
     NULL
 };
 
@@ -1717,6 +1718,9 @@ static int handle_output_sim_event(struct MPContext *mpctx,
         "post_seek", "audio_deadline_error", "dropped", "repeated",
         "audio_underrun", "no_clock", "anchor_recovery_us",
         "media_exit_outcome", "fail_step", "failure_reason", "recovery_owner",
+        "layer", "visible", "required", "alpha_mode", "ref_white_nits",
+        "inherits_ui_ref_white", "bdj_carries_pg", "rect_x", "rect_y",
+        "rect_w", "rect_h", "op_name", "reason",
         NULL
     };
     char bad_key[128] = {0};
@@ -1922,13 +1926,192 @@ static int handle_output_sim_event(struct MPContext *mpctx,
         yu_w05_trace_finalize_verdict(&yu->longplay.w05, false);
         ok = true;
         note = yu_desktop_recovery_verdict_name(yu->longplay.w05.desktop_recovery_verdict);
+    } else if (strcmp(ev, "overlay_set_layer") == 0) {
+        const char *lname = get_str_field(payload, "layer");
+        enum yu_layer_kind kind = YU_LAYER_NATIVE_CONTROLS;
+        if (!yu_parse_layer_kind(lname, &kind)) {
+            ok = false;
+            note = "invalid_layer_kind";
+        } else {
+            bool vis = true, req_l = false, inh = false, bdj_pg = false;
+            const char *amode = get_str_field(payload, "alpha_mode");
+            double rw = yu_layer_default_ref_white(kind);
+            int64_t rx = 0, ry = 0, rw_px = 0, rh_px = 0;
+            get_bool_field(payload, "visible", &vis);
+            get_bool_field(payload, "required", &req_l);
+            get_bool_field(payload, "inherits_ui_ref_white", &inh);
+            get_bool_field(payload, "bdj_carries_pg", &bdj_pg);
+            get_double_field(payload, "ref_white_nits", &rw);
+            get_int_field(payload, "rect_x", &rx);
+            get_int_field(payload, "rect_y", &ry);
+            get_int_field(payload, "rect_w", &rw_px);
+            get_int_field(payload, "rect_h", &rh_px);
+            struct yu_layer_desc desc = {
+                .kind = kind,
+                .visible = vis,
+                .required = req_l,
+                .alpha_mode = (amode && strcmp(amode, "straight") == 0)
+                    ? YU_ALPHA_STRAIGHT : YU_ALPHA_PREMULTIPLIED,
+                .ref_white_nits = (float)rw,
+                .inherits_ui_ref_white = inh,
+                .rect = { (int32_t)rx, (int32_t)ry, (int32_t)rw_px, (int32_t)rh_px },
+                .color_rgba = { 0.85f, 0.85f, 0.85f, 0.5f },
+            };
+            ok = yu_overlay_compose_set_layer(&yu->overlay_compose, &desc, bdj_pg);
+            m->layer_revision = yu->overlay_compose.layer_revision;
+            note = ok ? "overlay_layer_updated" : "overlay_layer_rejected";
+        }
+    } else if (strcmp(ev, "overlay_clear_layer") == 0) {
+        const char *lname = get_str_field(payload, "layer");
+        enum yu_layer_kind kind = YU_LAYER_NATIVE_CONTROLS;
+        if (!yu_parse_layer_kind(lname, &kind)) {
+            ok = false;
+            note = "invalid_layer_kind";
+        } else {
+            ok = yu_overlay_compose_clear_layer(&yu->overlay_compose, kind);
+            m->layer_revision = yu->overlay_compose.layer_revision;
+            note = "overlay_layer_cleared";
+        }
+    } else if (strcmp(ev, "overlay_clear_all") == 0) {
+        yu_overlay_compose_clear_all(&yu->overlay_compose);
+        m->layer_revision = yu->overlay_compose.layer_revision;
+        ok = true;
+        note = "overlay_all_cleared";
+    } else if (strcmp(ev, "overlay_pause_redraw") == 0) {
+        /* Use deterministic compact 128x64 test raster (8192 px >= 3072 px/pkt). */
+        const uint32_t sw = 128, sh = 64;
+        size_t nfloats = (size_t)sw * (size_t)sh * 4u;
+        if (!yu->overlay_sim_src_buf || yu->overlay_sim_w != sw || yu->overlay_sim_h != sh) {
+            yu->overlay_sim_src_buf = talloc_array(yu, float, nfloats);
+            yu->overlay_sim_w = sw;
+            yu->overlay_sim_h = sh;
+            for (uint32_t y = 0; y < sh; y++) {
+                for (uint32_t x = 0; x < sw; x++) {
+                    size_t idx = ((size_t)y * sw + x) * 4u;
+                    bool bar = (y < 8 || y >= sh - 8);
+                    yu->overlay_sim_src_buf[idx + 0] = bar ? 0.0f : (0.25f + 0.5f * ((float)x / sw));
+                    yu->overlay_sim_src_buf[idx + 1] = bar ? 0.0f : 0.45f;
+                    yu->overlay_sim_src_buf[idx + 2] = bar ? 0.0f : 0.55f;
+                    yu->overlay_sim_src_buf[idx + 3] = 1.0f;
+                }
+            }
+        }
+        static const uint32_t sim_l5[4] = { 0, 0, 8, 8 };
+        int64_t pic = 1, pts_us = 1000000;
+        if (get_int_field(payload, "picture_id", &pic) ||
+            !yu->overlay_compose.has_confirmed_frame) {
+            if (!get_int_field(payload, "source_pts_us", &pts_us) &&
+                yu->overlay_compose.has_confirmed_frame) {
+                pts_us = yu->overlay_compose.last_confirmed_pts_us;
+            }
+            if (yu->overlay_compose.output_epoch != m->output_epoch)
+                yu_overlay_compose_on_output_epoch_change(&yu->overlay_compose, m->output_epoch);
+            yu->overlay_compose.timeline_epoch = yu->timeline_epoch;
+            if (!yu->overlay_compose.has_confirmed_frame ||
+                (uint64_t)pic != yu->overlay_compose.last_confirmed_picture_id) {
+                yu_overlay_cache_confirmed_source(&yu->overlay_compose,
+                                                  (uint64_t)(pic > 0 ? pic : 1),
+                                                  pts_us, sw, sh, sim_l5,
+                                                  yu->overlay_sim_src_buf, nfloats,
+                                                  true);
+            }
+        } else if (yu->overlay_compose.output_epoch != m->output_epoch) {
+            yu_overlay_compose_on_output_epoch_change(&yu->overlay_compose, m->output_epoch);
+            yu->overlay_compose.timeline_epoch = yu->timeline_epoch;
+            yu_overlay_cache_confirmed_source(&yu->overlay_compose,
+                                              yu->overlay_compose.last_confirmed_picture_id,
+                                              yu->overlay_compose.last_confirmed_pts_us,
+                                              sw, sh, sim_l5,
+                                              yu->overlay_sim_src_buf, nfloats,
+                                              false);
+        }
+        const char *err = NULL;
+        ok = yu_overlay_execute_pause_redraw(&yu->overlay_compose, m, 1,
+                                             yu->overlay_sim_src_buf, sw, sh, &err);
+        note = ok ? "pause_redraw_ok" : (err ? err : "pause_redraw_failed");
+    } else if (strcmp(ev, "overlay_verify_no_overlay_exact") == 0) {
+        const uint32_t sw = 128, sh = 64;
+        size_t nfloats = (size_t)sw * (size_t)sh * 4u;
+        float *buf = talloc_array(yu, float, nfloats);
+        for (uint32_t y = 0; y < sh; y++) {
+            for (uint32_t x = 0; x < sw; x++) {
+                size_t idx = ((size_t)y * sw + x) * 4u;
+                bool bar = (y < 8 || y >= sh - 8);
+                buf[idx + 0] = bar ? 0.0f : (0.25f + 0.5f * ((float)x / sw));
+                buf[idx + 1] = bar ? 0.0f : 0.45f;
+                buf[idx + 2] = bar ? 0.0f : 0.55f;
+                buf[idx + 3] = 1.0f;
+            }
+        }
+        static const uint32_t sim_l5[4] = { 0, 0, 8, 8 };
+        ok = yu_overlay_verify_no_overlay_byte_exact(&yu->overlay_compose, buf, sw, sh, sim_l5);
+        talloc_free(buf);
+        note = ok ? "byte_exact_no_overlay_ok" : "byte_exact_no_overlay_mismatch";
+    } else if (strcmp(ev, "overlay_verify_post_pack_guard") == 0) {
+        const char *opn = get_str_field(payload, "op_name");
+        bool allowed = yu_overlay_reject_post_pack_draw(&yu->overlay_compose,
+                                                         opn ? opn : "ordinary_osd_blend");
+        ok = !allowed;
+        note = ok ? "post_pack_draw_rejected" : "post_pack_guard_violated";
+    } else if (strcmp(ev, "overlay_fail_required_layer") == 0) {
+        const char *rsn = get_str_field(payload, "reason");
+        ok = yu_overlay_fail_to_ordinary(&yu->overlay_compose, m,
+                                         rsn ? rsn : "required_layer_missing");
+        note = ok ? "fallback_ordinary_preserved_prefs" : "fallback_failed";
+    } else if (strcmp(ev, "overlay_menu_roundtrip") == 0) {
+        const char *err = NULL;
+        struct yu_display_mode dv_mode = {
+            .width = 3840, .height = 2160,
+            .refresh_num = 24000, .refresh_den = 1001,
+            .hdr = true, .color_format = "rgb_full_8b",
+        };
+        struct yu_display_mode saved_initial = m->initial_snapshot;
+        /* Leave DV feature back to SDR main menu (keeps initial_snapshot). */
+        if (m->tx_state == YU_OUT_ACTIVE) {
+            yu_output_mgr_leave_dedicated(m, &m->last_ordinary_mode, &err);
+        }
+        /* Re-enter DV feature (must NOT overwrite initial_snapshot). */
+        bool re_ok = yu_output_mgr_begin_preflight(m, "rt-lease-2", 2, &dv_mode, &err);
+        if (re_ok) re_ok = yu_output_mgr_begin_apply(m, &err);
+        if (re_ok) re_ok = yu_output_mgr_confirm_active(m, &dv_mode, &err);
+        yu_overlay_compose_on_output_epoch_change(&yu->overlay_compose, m->output_epoch);
+        bool snap_intact = yu_mode_same_timing(&m->initial_snapshot, &saved_initial) &&
+                           m->initial_snapshot.hdr == saved_initial.hdr &&
+                           m->initial_snapshot_latched;
+        ok = re_ok && snap_intact;
+        note = ok ? "menu_roundtrip_initial_snapshot_intact" : "menu_roundtrip_failed";
+    } else if (strcmp(ev, "overlay_popup_toggle") == 0) {
+        bool vis = true;
+        get_bool_field(payload, "visible", &vis);
+        const char *err = NULL;
+        ok = yu_overlay_popup_toggle(&yu->overlay_compose, m, vis, &err);
+        note = ok ? (vis ? "popup_shown_zero_mode_switch" : "popup_hidden_zero_mode_switch")
+                  : (err ? err : "popup_toggle_failed");
+    } else if (strcmp(ev, "overlay_seek_clear") == 0) {
+        yu->timeline_epoch++;
+        yu_output_mgr_handle_clock_event(m, YU_CLK_SEEK, now_ms);
+        yu_overlay_compose_on_seek(&yu->overlay_compose, yu->timeline_epoch);
+        m->layer_revision = yu->overlay_compose.layer_revision;
+        ok = true;
+        note = "overlay_seek_cleared_cache_invalidated";
+    } else if (strcmp(ev, "overlay_segment_clear") == 0) {
+        int64_t seg = (int64_t)yu->overlay_compose.source_segment + 1;
+        get_int_field(payload, "source_segment", &seg);
+        yu_overlay_compose_on_segment_change(&yu->overlay_compose, (uint64_t)(seg > 0 ? seg : 1));
+        m->source_segment = yu->overlay_compose.source_segment;
+        m->layer_revision = yu->overlay_compose.layer_revision;
+        ok = true;
+        note = "overlay_segment_cleared_cache_invalidated";
     } else {
         ok = yu_output_mgr_inject_sim_event(m, ev, now_ms, &note);
     }
 
     if (strcmp(ev, "eof") == 0 && ok)
         yu_lp_mark_eof(&yu->longplay, yu_monotonic_us());
-    yu->output_epoch = m->output_epoch;
+    if (yu->output_epoch != m->output_epoch) {
+        yu->output_epoch = m->output_epoch;
+        yu_overlay_compose_on_output_epoch_change(&yu->overlay_compose, m->output_epoch);
+    }
     if (m->tx_state == YU_OUT_RECOVERY_PENDING) {
         yu->lifecycle = YU_LIFECYCLE_RECOVERY_PENDING;
         snprintf(yu->recovery_phase, sizeof(yu->recovery_phase), "recovery_pending");
@@ -1986,6 +2169,22 @@ static int handle_get_longplay_telemetry(struct MPContext *mpctx,
     return MPV_ERROR_SUCCESS;
 }
 
+static int handle_get_overlay_compose_state(struct MPContext *mpctx,
+                                            const char *session_id,
+                                            const char *operation_id,
+                                            struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    struct mpv_node res = {0};
+    yu_build_overlay_compose_node(mpctx, &res);
+    init_envelope(out_result, true, "completed", "OK", "",
+                  session_id, operation_id,
+                  yu->timeline_epoch, yu->output_epoch, yu->revision,
+                  false, &res);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
 int yu_control_execute(struct MPContext *mpctx,
                        const struct mpv_node *req,
                        struct mpv_node *out_result)
@@ -2032,7 +2231,8 @@ int yu_control_execute(struct MPContext *mpctx,
                          strcmp(action, "get-semantics") == 0 ||
                          strcmp(action, "disc-list-titles") == 0 ||
                          strcmp(action, "get-video-param-catalog") == 0 ||
-                         strcmp(action, "get-longplay-telemetry") == 0);
+                         strcmp(action, "get-longplay-telemetry") == 0 ||
+                         strcmp(action, "get-overlay-compose-state") == 0);
     bool is_handshake = (strcmp(action, "handshake") == 0);
     bool is_begin_close = (strcmp(action, "begin-close") == 0);
 
@@ -2132,6 +2332,8 @@ int yu_control_execute(struct MPContext *mpctx,
         rc = handle_output_sim_event(mpctx, session_id, operation_id, digest, payload, out_result);
     } else if (strcmp(action, "get-longplay-telemetry") == 0) {
         rc = handle_get_longplay_telemetry(mpctx, session_id, operation_id, payload, out_result);
+    } else if (strcmp(action, "get-overlay-compose-state") == 0) {
+        rc = handle_get_overlay_compose_state(mpctx, session_id, operation_id, out_result);
     } else if (is_read_only) {
         rc = handle_get_snapshot(mpctx, session_id, operation_id, payload, out_result);
     } else if (strcmp(action, "set-business-data") == 0) {

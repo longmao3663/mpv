@@ -30,6 +30,30 @@ void yu_tvled_backend_init(struct yu_tvled_backend *b,
     b->output_epoch = output_epoch;
     b->swapchain_id = swapchain_id;
     b->pure_video_only = true;
+    b->allow_source_domain_overlay = false;
+    b->post_pack_draw_forbidden = true;
+}
+
+void yu_tvled_backend_enable_p6_overlay(struct yu_tvled_backend *b, bool enable)
+{
+    if (!b)
+        return;
+    b->allow_source_domain_overlay = enable;
+    b->pure_video_only = !enable;
+    b->post_pack_draw_forbidden = true;
+}
+
+bool yu_tvled_carrier_allow_post_pack_draw(struct yu_tvled_backend *b,
+                                           const struct yu_tvled_carrier_surface *carrier,
+                                           const char *op_name)
+{
+    (void)op_name;
+    if (b && b->post_pack_draw_forbidden && carrier && carrier->packed) {
+        b->post_pack_draw_rejected++;
+        set_err(b, 30, "post_pack_draw_forbidden_on_carrier");
+        return false;
+    }
+    return false; /* Carrier surface is never a general-purpose draw target. */
 }
 
 void yu_tvled_backend_rebind_epoch(struct yu_tvled_backend *b,
@@ -171,9 +195,14 @@ bool yu_tvled_pack_reconstructed(struct yu_tvled_backend *b,
         return false;
     }
 
+    struct yu_present_key stage_key = src->key;
+    stage_key.layer_revision = src->layer_revision;
+    stage_key.redraw_seq = src->redraw_seq;
+    stage_key.is_pause_redraw = src->is_pause_redraw;
+
     uint64_t assigned_seq = 0;
     const char *stage_err = NULL;
-    if (!yu_output_mgr_stage_present(mgr, &src->key, &assigned_seq,
+    if (!yu_output_mgr_stage_present(mgr, &stage_key, &assigned_seq,
                                      b->pure_video_only, &stage_err)) {
         set_err(b, 15, stage_err ? stage_err : "stage_present_rejected");
         return false;
@@ -218,7 +247,8 @@ bool yu_tvled_pack_reconstructed(struct yu_tvled_backend *b,
     }
 
     out_carrier->valid = true;
-    out_carrier->key = src->key;
+    out_carrier->packed = true; /* Immutable after pack_reconstructed */
+    out_carrier->key = stage_key;
     out_carrier->key.present_seq = assigned_seq;
     out_carrier->width = w;
     out_carrier->height = h;

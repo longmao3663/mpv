@@ -381,6 +381,49 @@ void yu_build_output_state_node(struct MPContext *mpctx, struct mpv_node *out)
     } else {
         add_null_field(out, "rate_probe");
     }
+
+    /* P6A+P6B incremental overlay compose & mode transition fields. */
+    const struct yu_overlay_compose_ctx *oc = &yu->overlay_compose;
+    struct yu_layer_snapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    /* Build read-only view without mutating dedup counter on snapshot polling. */
+    bool any_vis = false;
+    bool popup_act = oc->live_layers[YU_LAYER_DISC_HDMV_IG].visible ||
+                     oc->live_layers[YU_LAYER_DISC_BDJ_ARGB].visible;
+    node_map_add_int64(out, "pause_redraw_count", (int64_t)oc->pause_redraw_count);
+    node_map_add_int64(out, "redraw_seq", (int64_t)oc->redraw_seq);
+    struct mpv_node *layers_arr = node_map_add(out, "active_layers", MPV_FORMAT_NODE_ARRAY);
+    for (int i = 1; i < YU_LAYER_COUNT; i++) {
+        if (!oc->live_layers[i].visible)
+            continue;
+        if (i == YU_LAYER_SUBTITLE_PGS && oc->bdj_carries_pg)
+            continue;
+        any_vis = true;
+        struct mpv_node *item = node_array_add(layers_arr, MPV_FORMAT_NONE);
+        item->format = MPV_FORMAT_STRING;
+        item->u.string = talloc_strdup(layers_arr->u.list, yu_layer_kind_name((enum yu_layer_kind)i));
+    }
+    node_map_add_flag(out, "overlay_visible", any_vis);
+    node_map_add_flag(out, "l5_full_canvas_active", oc->l5_full_canvas_active);
+    node_map_add_flag(out, "l5_refresh_flag", oc->l5_refresh_flag);
+    node_map_add_flag(out, "popup_active", popup_act);
+    node_map_add_int64(out, "mode_switch_count", (int64_t)oc->mode_switch_count);
+    node_map_add_flag(out, "byte_exact_no_overlay", oc->byte_exact_no_overlay);
+    if (oc->overlay_fallback_reason[0])
+        node_map_add_string(out, "overlay_fallback_reason", oc->overlay_fallback_reason);
+    else
+        add_null_field(out, "overlay_fallback_reason");
+    node_map_add_int64(out, "pg_dedup_dropped_count", (int64_t)oc->pg_dedup_dropped_count);
+    node_map_add_flag(out, "post_pack_draw_forbidden", true);
+    node_map_add_flag(out, "subtitles_preserved", oc->subtitles_preserved);
+    node_map_add_flag(out, "controls_preserved", oc->controls_preserved);
+    node_map_add_flag(out, "user_prefs_preserved", oc->user_prefs_preserved);
+    node_map_add_flag(out, "disc_inherits_ui_ref_white", false);
+    node_map_add_int64(out, "resource_pending_commits", oc->has_pending_commit ? 1 : 0);
+    node_map_add_int64(out, "resource_source_cache_count", oc->source_cache.valid ? 1 : 0);
+    node_map_add_int64(out, "resource_pending_snapshots", oc->has_pending_snapshot ? 1 : 0);
+    node_map_add_int64(out, "last_confirmed_media_pts_us", oc->last_confirmed_pts_us);
+    node_map_add_flag(out, "last_carrier_unpack_ok", oc->last_carrier_unpack_ok);
 }
 
 void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *out)
@@ -543,6 +586,105 @@ void yu_build_longplay_telemetry_node(struct MPContext *mpctx,
             node_map_add_flag(fm, "audio_underrun", f->audio_underrun);
         }
     }
+}
+
+static void add_rect_map(struct mpv_node *parent, const char *key, const struct yu_rect *r)
+{
+    struct mpv_node *m = node_map_add(parent, key, MPV_FORMAT_NODE_MAP);
+    node_map_add_int64(m, "x", r->x);
+    node_map_add_int64(m, "y", r->y);
+    node_map_add_int64(m, "width", r->width);
+    node_map_add_int64(m, "height", r->height);
+}
+
+void yu_build_overlay_compose_node(struct MPContext *mpctx, struct mpv_node *out)
+{
+    struct yu_session_ctx *yu = mpctx ? mpctx->yu_session : NULL;
+    node_init(out, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_int64(out, "schema", 1);
+    node_map_add_string(out, "session_id", yu ? yu->session_id : "");
+    if (!yu)
+        return;
+
+    const struct yu_overlay_compose_ctx *oc = &yu->overlay_compose;
+    node_map_add_int64(out, "timeline_epoch", (int64_t)oc->timeline_epoch);
+    node_map_add_int64(out, "output_epoch", (int64_t)yu->output_mgr.output_epoch);
+    node_map_add_int64(out, "source_segment", (int64_t)oc->source_segment);
+    node_map_add_int64(out, "layer_revision", (int64_t)oc->layer_revision);
+    node_map_add_int64(out, "geometry_revision", (int64_t)oc->geometry_revision);
+    node_map_add_int64(out, "redraw_seq", (int64_t)oc->redraw_seq);
+    node_map_add_int64(out, "pause_redraw_count", (int64_t)oc->pause_redraw_count);
+    node_map_add_int64(out, "mode_switch_count", (int64_t)oc->mode_switch_count);
+    node_map_add_int64(out, "pg_dedup_dropped_count", (int64_t)oc->pg_dedup_dropped_count);
+    node_map_add_int64(out, "post_pack_draw_rejected", (int64_t)oc->post_pack_draw_rejected);
+    node_map_add_int64(out, "fel_reconstruct_count", (int64_t)oc->fel_reconstruct_count);
+    node_map_add_int64(out, "present_seq",
+                       (int64_t)(yu->output_mgr.fence.next_present_seq > 1
+                                 ? yu->output_mgr.fence.next_present_seq - 1 : 0));
+    node_map_add_int64(out, "last_confirmed_picture_id", (int64_t)oc->last_confirmed_picture_id);
+    node_map_add_int64(out, "last_confirmed_media_pts_us", oc->last_confirmed_pts_us);
+    node_map_add_flag(out, "l5_full_canvas_active", oc->l5_full_canvas_active);
+    node_map_add_flag(out, "l5_refresh_flag", oc->l5_refresh_flag);
+    node_map_add_flag(out, "bdj_carries_pg", oc->bdj_carries_pg);
+    node_map_add_flag(out, "byte_exact_no_overlay", oc->byte_exact_no_overlay);
+    node_map_add_flag(out, "last_carrier_unpack_ok", oc->last_carrier_unpack_ok);
+    node_map_add_flag(out, "post_pack_draw_forbidden", true);
+    node_map_add_flag(out, "disc_inherits_ui_ref_white", false);
+    node_map_add_flag(out, "ordinary_fallback_active", oc->ordinary_fallback_active);
+    if (oc->overlay_fallback_reason[0])
+        node_map_add_string(out, "overlay_fallback_reason", oc->overlay_fallback_reason);
+    else
+        add_null_field(out, "overlay_fallback_reason");
+    node_map_add_flag(out, "subtitles_preserved", oc->subtitles_preserved);
+    node_map_add_flag(out, "controls_preserved", oc->controls_preserved);
+    node_map_add_flag(out, "user_prefs_preserved", oc->user_prefs_preserved);
+
+    struct mpv_node *caps = node_map_add(out, "resource_caps", MPV_FORMAT_NODE_MAP);
+    node_map_add_int64(caps, "max_pending_commits", YU_OVERLAY_MAX_PENDING_COMMITS);
+    node_map_add_int64(caps, "max_source_cache", YU_OVERLAY_MAX_SOURCE_CACHE);
+    node_map_add_int64(caps, "max_pending_snapshots", YU_OVERLAY_MAX_PENDING_SNAPSHOTS);
+    node_map_add_int64(caps, "pending_commits", oc->has_pending_commit ? 1 : 0);
+    node_map_add_int64(caps, "source_cache_count", oc->source_cache.valid ? 1 : 0);
+    node_map_add_int64(caps, "pending_snapshots", oc->has_pending_snapshot ? 1 : 0);
+
+    struct mpv_node *geoms = node_map_add(out, "geometries", MPV_FORMAT_NODE_MAP);
+    add_rect_map(geoms, "source_crop", &oc->geometries.source_crop);
+    add_rect_map(geoms, "disc_coords", &oc->geometries.disc_coords);
+    add_rect_map(geoms, "subtitle_safe_rect", &oc->geometries.subtitle_safe_rect);
+    add_rect_map(geoms, "output_viewport", &oc->geometries.output_viewport);
+
+    struct mpv_node *l5m = node_map_add(out, "active_l5_margins", MPV_FORMAT_NODE_ARRAY);
+    for (int i = 0; i < 4; i++)
+        node_array_add(l5m, MPV_FORMAT_INT64)->u.int64 = oc->active_l5_margins[i];
+
+    struct mpv_node *sl5 = node_map_add(out, "source_l5_margins", MPV_FORMAT_NODE_ARRAY);
+    for (int i = 0; i < 4; i++)
+        node_array_add(sl5, MPV_FORMAT_INT64)->u.int64 = oc->source_l5_margins[i];
+
+    struct mpv_node *layers = node_map_add(out, "layers", MPV_FORMAT_NODE_ARRAY);
+    bool any_vis = false;
+    bool popup_act = false;
+    for (int i = 0; i < YU_LAYER_COUNT; i++) {
+        const struct yu_layer_desc *ld = &oc->live_layers[i];
+        bool effective_vis = ld->visible;
+        if (i == YU_LAYER_SUBTITLE_PGS && oc->bdj_carries_pg)
+            effective_vis = false;
+        if (i > 0 && effective_vis)
+            any_vis = true;
+        if ((i == YU_LAYER_DISC_HDMV_IG || i == YU_LAYER_DISC_BDJ_ARGB) && effective_vis)
+            popup_act = true;
+        struct mpv_node *lm = node_array_add(layers, MPV_FORMAT_NODE_MAP);
+        node_map_add_int64(lm, "z_order", i);
+        node_map_add_string(lm, "kind", yu_layer_kind_name((enum yu_layer_kind)i));
+        node_map_add_flag(lm, "visible", effective_vis);
+        node_map_add_string(lm, "alpha_mode",
+                            ld->alpha_mode == YU_ALPHA_STRAIGHT ? "straight" : "premultiplied");
+        node_map_add_double(lm, "ref_white_nits", ld->ref_white_nits);
+        node_map_add_flag(lm, "inherits_ui_ref_white", ld->inherits_ui_ref_white);
+        add_rect_map(lm, "rect", &ld->rect);
+    }
+    node_map_add_flag(out, "overlay_visible", any_vis);
+    node_map_add_flag(out, "popup_active", popup_act);
 }
 
 void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node *out)

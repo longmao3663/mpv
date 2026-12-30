@@ -297,3 +297,23 @@ bool bd_same_pair_segment(const struct bd_seg_record *a,
            a->play_item == b->play_item &&
            a->angle == b->angle;
 }
+
+enum bd_pg_source bd_select_pg_source(bool demux_pg_active, bool bdj_argb_carries_pg)
+{
+    /* Single-source PG dedup: BD-J ARGB PG takes precedence over demux PGS. */
+    if (bdj_argb_carries_pg)
+        return BD_PG_SRC_BDJ_ARGB;
+    if (demux_pg_active)
+        return BD_PG_SRC_DEMUX;
+    return BD_PG_SRC_NONE;
+}
+
+bool bd_popup_triggers_mode_switch(void)
+{
+    return false; /* Popup overlay updates layers only; zero mode switch. */
+}
+
+bool bd_disc_layer_inherits_ui_ref_white(void)
+{
+    return false; /* Disc graphic planes never inherit player control reference white. */
+}

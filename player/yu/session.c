@@ -227,6 +227,10 @@ int yu_session_init(struct MPContext *mpctx)
     // P5C Longplay W-04 telemetry & W-05 decoupled recovery audit
     yu_lp_init(&yu->longplay, yu->session_id, yu->audio_epoch);
 
+    // P6A+P6B Source-domain overlay compose & pause redraw state
+    yu_overlay_compose_init(&yu->overlay_compose, yu->session_id,
+                            yu->timeline_epoch, yu->output_epoch, 1);
+
     mpctx->yu_session = yu;
     yu_session_refresh_video_route(mpctx);
     yu_ui_mpv_init(mpctx);
@@ -369,6 +373,8 @@ void yu_session_on_seek(struct MPContext *mpctx)
     struct yu_session_ctx *yu = mpctx->yu_session;
     yu->timeline_epoch++;
     yu_output_mgr_handle_clock_event(&yu->output_mgr, YU_CLK_SEEK, yu_monotonic_us() / 1000);
+    yu_overlay_compose_on_seek(&yu->overlay_compose, yu->timeline_epoch);
+    yu->output_mgr.layer_revision = yu->overlay_compose.layer_revision;
     yu_lp_mark_seek(&yu->longplay);
     double pos = get_playback_time(mpctx);
     if (pos != MP_NOPTS_VALUE && pos >= 0)
