@@ -24,7 +24,9 @@
 #include "common/msg.h"
 
 #include "stream/stream.h"
+#include "stream/bluray_state.h"
 #include "demux.h"
+#include "disc_groups.h"
 #include "packet.h"
 #include "stheader.h"
 
@@ -88,6 +90,14 @@ struct priv {
     int disc_audio_id; // last audio track selected by the disc itself, -1 = unknown
 
     bool is_dvd, is_dvda, is_cdda, is_bd;
+
+    // P3 dynamic stream group resolver & PlayItem 90 kHz segment records.
+    struct disc_group_resolver group_resolver;
+    struct disc_group_snapshot last_group_snap;
+    struct disc_dv_candidate dv_cands[DISC_GROUPS_MAX_CANDIDATES];
+    int num_dv_cands;
+    struct bd_seg_record active_seg_90k;
+    int64_t active_seg_id_90k;
 
     // DVD-Audio still-image video track.
     struct sh_stream *still_sh;
@@ -306,8 +316,17 @@ static void register_declared_streams(struct demuxer *demuxer)
         active_audio = nav.active_audio_id;
 
     p->num_decl = 0;
+    p->num_dv_cands = 0;
     for (int n = 0; n < req.num; n++) {
         struct stream_decl_stream *d = &req.streams[n];
+        if (p->is_bd && d->is_dv_candidate && p->num_dv_cands < DISC_GROUPS_MAX_CANDIDATES) {
+            p->dv_cands[p->num_dv_cands++] = (struct disc_dv_candidate){
+                .pid = d->id,
+                .coding_type = d->coding_type,
+                .is_pip = d->is_pip,
+                .is_el_role = true,
+            };
+        }
         struct sh_stream *sh = find_outer(p, d->type, d->id, 0);
         if (!sh) {
             sh = demux_alloc_sh_stream(d->type);
@@ -468,6 +487,39 @@ static void sync_streams(struct demuxer *demuxer)
         demuxer_select_track(p->slave, demux_get_stream(p->slave, n),
                              MP_NOPTS_VALUE, !!p->slave_to_outer[n]);
     }
+
+    // P3 R08: run atomic dynamic stream group resolver on BD streams after
+    // internal members are registered and slave selection has been propagated.
+    if (p->is_bd) {
+        struct stream_nav_state gnav = {0};
+        stream_control(demuxer->stream, STREAM_CTRL_GET_NAV_STATE, &gnav);
+        struct sh_stream *bl_sh = NULL;
+        struct sh_stream *el_sh = NULL;
+        for (int i = 0; i < p->num_outer_streams; i++) {
+            struct sh_stream *sh = p->outer_streams[i];
+            if (!sh || sh->type != STREAM_VIDEO || sh->absent)
+                continue;
+            if (!sh->dependent_track && !bl_sh)
+                bl_sh = sh;
+            else if (sh->dependent_track && !el_sh)
+                el_sh = sh;
+        }
+        struct disc_group_input gin = {
+            .source_segment = gnav.source_segment,
+            .mpls = gnav.playlist,
+            .play_item = gnav.play_item,
+            .angle = gnav.angle,
+            .bl_pid = bl_sh ? bl_sh->demuxer_id : 0,
+            .has_pmt_explicit = (el_sh != NULL && bl_sh != NULL && bl_sh->group != NULL),
+            .pmt_el_pid = el_sh ? el_sh->demuxer_id : 0,
+            .pmt_el_is_pip = false,
+            .num_dv_candidates = p->num_dv_cands,
+            .demux_selected_confirmed = (el_sh != NULL && demux_stream_is_selected(el_sh)),
+            .el_stream_ptr = el_sh,
+        };
+        memcpy(gin.dv_candidates, p->dv_cands, sizeof(gin.dv_candidates));
+        disc_group_resolve(&p->group_resolver, &gin, &p->last_group_snap);
+    }
 }
 
 static void reset_segments(struct priv *p)
@@ -593,6 +645,37 @@ static void map_packet(struct demuxer *demuxer, struct sh_stream *sh,
     }
     if (id > p->applied_seg)
         apply_presence(demuxer, id);
+
+    if (seg->has_90k_bounds && p->is_bd) {
+        if (p->active_seg_id_90k != id) {
+            p->active_seg_90k = (struct bd_seg_record){
+                .source_segment = seg->source_segment,
+                .mpls = seg->mpls,
+                .play_item = seg->play_item,
+                .clip_index = seg->clip_index,
+                .angle = seg->angle,
+                .in_time_90k = seg->in_time_90k,
+                .out_time_90k = seg->out_time_90k,
+                .start_time_90k = seg->start_time_90k,
+            };
+            p->active_seg_id_90k = id;
+        }
+        if (pkt->pts != MP_NOPTS_VALUE && pkt->pts >= 0) {
+            int64_t pl90 = 0;
+            uint64_t raw_pts = (uint64_t)llround(pkt->pts * 90000.0);
+            bd_clock_map_pts_90k(&p->active_seg_90k, raw_pts, &pl90, NULL);
+            pkt->pts = (double)pl90 / 90000.0;
+        }
+        if (pkt->dts != MP_NOPTS_VALUE && pkt->dts >= 0) {
+            struct bd_seg_record tmp = p->active_seg_90k;
+            int64_t pl90 = 0;
+            uint64_t raw_dts = (uint64_t)llround(pkt->dts * 90000.0);
+            bd_clock_map_pts_90k(&tmp, raw_dts, &pl90, NULL);
+            pkt->dts = (double)pl90 / 90000.0;
+        }
+        os->seg = id;
+        return;
+    }
 
     double t = pkt->dts != MP_NOPTS_VALUE ? pkt->dts : pkt->pts;
     if (seg->raw_base == MP_NOPTS_VALUE && t != MP_NOPTS_VALUE) {
@@ -1134,7 +1217,9 @@ static int d_open(demuxer_t *demuxer, enum demux_check check)
     struct priv *p = demuxer->priv = talloc_zero(demuxer, struct priv);
     p->disc_audio_id = -1;
     p->applied_seg = -1;
+    p->active_seg_id_90k = -1;
     p->skip_until = MP_NOPTS_VALUE;
+    disc_group_resolver_init(&p->group_resolver);
 
     if (check != DEMUX_CHECK_FORCE)
         return -1;

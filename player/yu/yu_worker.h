@@ -125,6 +125,44 @@ struct yu_session_ctx {
     uint64_t ui_last_uploaded_rev;
     uint64_t ui_last_action_count;
     bool ui_pts_frozen_observed;
+
+    // P3 Blu-ray disc navigation & separated state snapshot
+    char disc_requested_entry[32];
+    char disc_actual_entry[32];
+    char disc_device_path[1024];
+    bool disc_bdj_detected;
+    bool disc_libjvm_detected;
+    bool disc_bdj_handled;
+    char disc_jar_status[32];
+    char disc_failure_stage[32];
+    char disc_failure_id[64];
+    bool disc_failure_retryable;
+    bool disc_failure_can_main_title;
+    bool disc_failure_decided;
+    char disc_failure_winner[24];
+    uint64_t disc_failure_seq;
+    bool disc_menu_visible;
+    bool disc_popup_available;
+    char disc_focus_owner[16];
+    char disc_still_mode[16];
+    char disc_id[65];
+    int disc_title;
+    int disc_mpls;
+    int disc_play_item;
+    int disc_clip_index;
+    int disc_angle;
+    int disc_chapter;
+    int64_t disc_playlist_time_ms;
+    uint64_t disc_group_rev;
+    uint64_t disc_source_segment;
+    int disc_bl_pid;
+    int disc_el_pid;
+    char disc_dep_source[24];
+    char disc_group_confidence[16];
+    bool disc_selected_confirmed;
+    char disc_degrade_reason[96];
+    bool disc_edition_cleared_on_open;
+    bool disc_menu_opt_enabled;
 };
 
 // Validation helpers
@@ -172,6 +210,12 @@ void yu_ui_mpv_uninit(struct MPContext *mpctx);
 void yu_ui_mpv_publish_state(struct MPContext *mpctx);
 void yu_ui_mpv_sync_osd(struct MPContext *mpctx);
 
+// P3 disc state sync (called from player/discnav.c)
+struct stream_nav_state;
+void yu_session_sync_disc_state(struct MPContext *mpctx,
+                                const struct stream_nav_state *nav,
+                                bool menu_visible);
+
 // Control command handler (executes under MPContext dispatch lock)
 int yu_control_execute(struct MPContext *mpctx,
                        const struct mpv_node *req,
@@ -179,6 +223,7 @@ int yu_control_execute(struct MPContext *mpctx,
 
 // Snapshot builders (caller receives talloc-owned node in *out)
 void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out);
+void yu_build_disc_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node *out);
 

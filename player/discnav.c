@@ -27,7 +27,9 @@
 #include "player/command.h"
 
 #include "stream/stream.h"
+#include "stream/bluray_state.h"
 #include "demux/demux.h"
+#include "player/yu/yu_worker.h"
 #include "sub/dec_sub.h"
 #include "sub/osd.h"
 #include "sub/osd_state.h"
@@ -78,6 +80,9 @@ struct disc_nav_state {
 
     double still_shown;   // Elapsed time a timed still has been on screen.
     double still_counted; // Last mp_time_sec() the still was checked.
+    struct bd_still_state still_sm;
+    bool still_sm_active;
+    int last_still_length;
 };
 
 static bool is_dvd_sub_track(struct track *t)
@@ -490,22 +495,33 @@ static void run_timed_still(struct MPContext *mpctx, struct stream *s,
                             struct stream_nav_state *nav)
 {
     struct disc_nav_state *st = get_state(mpctx);
-    double now = mp_time_sec();
-    if (st->still_counted)
-        st->still_shown += now - st->still_counted;
-    bool running = nav->still_active && nav->still_length > 0 &&
-                   !mpctx->paused && mpctx->video_status == STATUS_EOF &&
-                   mpctx->audio_status == STATUS_EOF;
-    st->still_counted = running ? now : 0;
-    if (!nav->still_active)
+    uint64_t now_us = (uint64_t)(mp_time_sec() * 1000000.0);
+    if (!nav->still_active) {
+        bd_still_clear(&st->still_sm);
+        st->still_sm_active = false;
+        st->last_still_length = 0;
         st->still_shown = 0;
-    if (!running)
-        return;
-    double left = nav->still_length - st->still_shown;
-    if (left > 0) {
-        mp_set_timeout(mpctx, left);
+        st->still_counted = 0;
         return;
     }
+    if (!st->still_sm_active || st->last_still_length != (int)nav->still_length) {
+        bd_still_enter(&st->still_sm, (int)nav->still_length, now_us);
+        st->still_sm_active = true;
+        st->last_still_length = (int)nav->still_length;
+    }
+    bool av_drained = (mpctx->video_status == STATUS_EOF &&
+                       mpctx->audio_status == STATUS_EOF);
+    /* P3: pause freezes timed still budget; indefinite still never expires or reports real EOF. */
+    bool expired = bd_still_tick(&st->still_sm, now_us, mpctx->paused, av_drained);
+    if (st->still_sm.mode == BD_STILL_TIMED && !expired && !mpctx->paused && av_drained) {
+        double left = (double)(st->still_sm.budget_us - st->still_sm.elapsed_us) / 1000000.0;
+        if (left > 0)
+            mp_set_timeout(mpctx, left);
+        return;
+    }
+    if (!expired)
+        return;
+    st->still_sm_active = false;
     st->still_shown = st->still_counted = 0;
     struct stream_nav_cmd cmd = {.action = STREAM_NAV_SKIP_STILL};
     stream_control(s, STREAM_CTRL_NAV_CMD, &cmd);
@@ -611,5 +627,10 @@ void disc_nav_update(struct MPContext *mpctx)
             mp_input_disable_section(mpctx->input, "discnav");
         }
         st->overlay_visible = visible;
+    }
+
+    // P3: publish separated disc state into Worker session without conflating disc-menu-active.
+    if (mpctx->yu_session) {
+        yu_session_sync_disc_state(mpctx, &nav, visible);
     }
 }

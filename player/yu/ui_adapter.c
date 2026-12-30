@@ -148,6 +148,9 @@ void yu_ui_mpv_publish_state(struct MPContext *mpctx)
     s.muted = mpctx->opts ? (mpctx->opts->softvol_mute ? 1 : 0) : 0;
     s.fullscreen = yu->fullscreen_intent ? 1 : 0;
     s.sub_visible = 1;
+    s.disc_menu_visible = yu->disc_menu_visible ? 1 : 0;
+    s.disc_has_popup = yu->disc_popup_available ? 1 : 0;
+    s.disc_input_allowed = (yu->disc_menu_visible || yu->disc_popup_available) ? 1 : 0;
     s.audio_passthrough = yu->audio_passthrough ? 1 : 0;
     s.tv_led_preferred = yu->tv_led_preferred ? 1 : 0;
 

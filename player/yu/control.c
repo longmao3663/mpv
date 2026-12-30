@@ -19,9 +19,13 @@
 #include "common/common.h"
 #include "misc/json.h"
 #include "misc/node.h"
+#include "options/m_config_frontend.h"
+#include "options/options.h"
 #include "player/core.h"
 #include "player/yu/ui/bridge.h"
 #include "player/yu/yu_worker.h"
+#include "stream/stream.h"
+#include "stream/bluray_state.h"
 
 static int64_t current_worker_pid(void)
 {
@@ -38,6 +42,7 @@ static const char *const kSupportedCaps[] = {
     "pid_auth_v1",
     "guardian_mock_v1",
     "native_ui_4k_v1",
+    "disc_nav_v1",
     NULL
 };
 
@@ -921,6 +926,10 @@ static int handle_push_input(struct MPContext *mpctx,
     }
     yu_ui_mpv_sync_osd(mpctx);
 
+    // P3: mirror focus owner transitions (disc <-> controls <-> modal) into yu-disc-state.
+    snprintf(yu->disc_focus_owner, sizeof(yu->disc_focus_owner), "%s",
+             focus_owner_name(ires.focus_owner));
+
     struct mpv_node res = {0};
     node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
     node_map_add_flag(&res, "consumed", ires.consumed != 0);
@@ -976,6 +985,281 @@ static int handle_get_semantics(struct MPContext *mpctx,
     return MPV_ERROR_SUCCESS;
 }
 
+static int handle_disc_open_intent(struct MPContext *mpctx,
+                                   const char *session_id,
+                                   const char *operation_id,
+                                   const char *digest,
+                                   const struct mpv_node *payload,
+                                   struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = {
+        "entry", "device_path", "mpls", "angle",
+        "resume_position_sec", "remember_default", NULL
+    };
+    char bad_key[128] = {0};
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, bad_key, sizeof(bad_key))) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "invalid field in disc-open-intent", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    const char *entry = get_str_field(payload, "entry");
+    if (!entry || !entry[0])
+        entry = "menu";
+    const char *device_path = get_str_field(payload, "device_path");
+    if (!device_path || !device_path[0] || !yu_validate_local_media_path(device_path)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_COMMAND_FORBIDDEN",
+                         "disc-open-intent requires valid local device_path", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int64_t mpls = -1, angle = 1;
+    get_int_field(payload, "mpls", &mpls);
+    get_int_field(payload, "angle", &angle);
+
+    char uri[128];
+    bool disc_menu = false;
+    if (strcmp(entry, "menu") == 0) {
+        snprintf(uri, sizeof(uri), "bd://menu");
+        disc_menu = true;
+    } else if (strcmp(entry, "longest") == 0) {
+        snprintf(uri, sizeof(uri), "bd://longest");
+        disc_menu = false;
+    } else if (strcmp(entry, "mpls") == 0) {
+        if (mpls < 0 || mpls > 99999) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "mpls must be in range [0, 99999]", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+        snprintf(uri, sizeof(uri), "bd://mpls/%05" PRId64, mpls);
+        disc_menu = false;
+    } else {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "entry must be menu, longest, or mpls", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    // P3 Q7: explicitly clear stale edition BEFORE opening any disc intent
+    // (fixes stream_bluray.c:1702 edition-overrides-URI defect).
+    // Update via m_config_set_option_cli so stream_bluray's m_config_cache sees it.
+    if (mpctx->mconfig) {
+        m_config_set_option_cli(mpctx->mconfig, bstr0("edition"), bstr0("auto"), 0);
+        m_config_set_option_cli(mpctx->mconfig, bstr0("disc-menu"),
+                                bstr0(disc_menu ? "yes" : "no"), 0);
+        m_config_set_option_cli(mpctx->mconfig, bstr0("bluray-device"),
+                                bstr0(device_path), 0);
+        if (angle >= 1 && angle <= 999) {
+            char abuf[16];
+            snprintf(abuf, sizeof(abuf), "%" PRId64, angle);
+            m_config_set_option_cli(mpctx->mconfig, bstr0("bluray-angle"),
+                                    bstr0(abuf), 0);
+        }
+    }
+    if (mpctx->opts) {
+        mpctx->opts->edition_id = -1;
+        mpctx->opts->disc_menu = disc_menu;
+    }
+
+    snprintf(yu->disc_requested_entry, sizeof(yu->disc_requested_entry), "%s", uri);
+    snprintf(yu->disc_device_path, sizeof(yu->disc_device_path), "%s", device_path);
+    snprintf(yu->source_kind, sizeof(yu->source_kind), "bluray_bdmv");
+    yu->disc_edition_cleared_on_open = true;
+    yu->disc_menu_opt_enabled = disc_menu;
+    yu->disc_mpls = (mpls >= 0 && mpls <= 99999) ? (int)mpls : -1;
+    yu->disc_angle = (angle >= 1 && angle <= 999) ? (int)angle : 1;
+    yu->disc_actual_entry[0] = '\0';
+    snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "none");
+    yu->disc_failure_id[0] = '\0';
+    yu->disc_failure_decided = false;
+    yu->disc_failure_winner[0] = '\0';
+    yu->timeline_epoch++;
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_string(&res, "requested_entry", uri);
+    node_map_add_flag(&res, "edition_cleared", true);
+    node_map_add_flag(&res, "disc_menu_enabled", disc_menu);
+    node_map_add_int64(&res, "edition_id", mpctx->opts ? mpctx->opts->edition_id : -1);
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "accepted", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_disc_menu_failure_choice(struct MPContext *mpctx,
+                                           const char *session_id,
+                                           const char *operation_id,
+                                           const char *digest,
+                                           const struct mpv_node *payload,
+                                           struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = { "failure_id", "choice", NULL };
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, NULL, 0)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "invalid field in disc-menu-failure-choice", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    const char *failure_id = get_str_field(payload, "failure_id");
+    const char *choice = get_str_field(payload, "choice");
+    if (!failure_id || !failure_id[0] || !choice ||
+        (strcmp(choice, "retry") != 0 &&
+         strcmp(choice, "main_title") != 0 &&
+         strcmp(choice, "cancel") != 0)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "requires failure_id and choice (retry|main_title|cancel)", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    // Prefer active Blu-ray stream failure fence when present.
+    struct stream *s = disc_nav_get_stream(mpctx);
+    if (s) {
+        struct stream_menu_failure_choice_req req = {
+            .failure_id = failure_id,
+            .choice = choice,
+            .result_rc = BD_DECIDE_WRONG_ID,
+        };
+        if (stream_control(s, STREAM_CTRL_MENU_FAILURE_DECIDE, &req) == STREAM_OK) {
+            if (req.result_rc == BD_DECIDE_OK || req.result_rc == BD_DECIDE_ALREADY_SAME) {
+                bool dup = (req.result_rc == BD_DECIDE_ALREADY_SAME);
+                if (req.actual_entry[0])
+                    snprintf(yu->disc_actual_entry, sizeof(yu->disc_actual_entry), "%s", req.actual_entry);
+                yu->disc_failure_decided = true;
+                snprintf(yu->disc_failure_winner, sizeof(yu->disc_failure_winner), "%s", choice);
+                if (req.result_rc == BD_DECIDE_OK)
+                    snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "none");
+                yu_session_bump_revision(mpctx);
+                struct mpv_node res = {0};
+                node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+                node_map_add_string(&res, "failure_id", failure_id);
+                node_map_add_string(&res, "choice", choice);
+                node_map_add_string(&res, "actual_entry", yu->disc_actual_entry);
+                init_envelope(out_result, true, "completed", "OK",
+                              dup ? "idempotent replay" : "",
+                              session_id, operation_id,
+                              yu->timeline_epoch, yu->output_epoch, yu->revision, dup, &res);
+                talloc_free(res.u.list);
+                return MPV_ERROR_SUCCESS;
+            }
+            const char *code = (req.result_rc == BD_DECIDE_CONFLICT) ? "ERR_IDEMPOTENCY_CONFLICT"
+                             : (req.result_rc == BD_DECIDE_WRONG_ID) ? "ERR_EPOCH_MISMATCH"
+                             : "ERR_INVALID_REQUEST";
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", code,
+                             "menu failure decision rejected by single-winner fence", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+    }
+
+    // Session-level fence (handles pre-open / synthetic failure contexts).
+    if (!yu->disc_failure_stage[0] || strcmp(yu->disc_failure_stage, "none") == 0 ||
+        strcmp(yu->disc_failure_id, failure_id) != 0) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_EPOCH_MISMATCH",
+                         "no matching active menu failure_id", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    if (yu->disc_failure_decided) {
+        if (strcmp(yu->disc_failure_winner, choice) == 0) {
+            struct mpv_node res = {0};
+            node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+            node_map_add_string(&res, "failure_id", failure_id);
+            node_map_add_string(&res, "choice", choice);
+            init_envelope(out_result, true, "completed", "OK", "idempotent replay",
+                          session_id, operation_id,
+                          yu->timeline_epoch, yu->output_epoch, yu->revision, true, &res);
+            talloc_free(res.u.list);
+            return MPV_ERROR_SUCCESS;
+        }
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_IDEMPOTENCY_CONFLICT",
+                         "failure_id already decided with a different choice", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    if (strcmp(choice, "retry") == 0 && !yu->disc_failure_retryable) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "retry is not allowed for this failure stage", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    if (strcmp(choice, "main_title") == 0 && !yu->disc_failure_can_main_title) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "main_title is not available for unreadable/encrypted disc", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    yu->disc_failure_decided = true;
+    snprintf(yu->disc_failure_winner, sizeof(yu->disc_failure_winner), "%s", choice);
+    if (strcmp(choice, "main_title") == 0) {
+        snprintf(yu->disc_actual_entry, sizeof(yu->disc_actual_entry), "bd://longest");
+        snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "none");
+    } else if (strcmp(choice, "cancel") == 0) {
+        yu->disc_actual_entry[0] = '\0';
+        snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "none");
+    }
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_string(&res, "failure_id", failure_id);
+    node_map_add_string(&res, "choice", choice);
+    node_map_add_string(&res, "actual_entry", yu->disc_actual_entry);
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_disc_list_titles(struct MPContext *mpctx,
+                                   const char *session_id,
+                                   const char *operation_id,
+                                   struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_string(&res, "disc_id", yu->disc_id);
+    struct mpv_node *arr = node_map_add(&res, "titles", MPV_FORMAT_NODE_ARRAY);
+
+    int num_titles = 0;
+    struct stream *s = disc_nav_get_stream(mpctx);
+    if (s) {
+        struct stream_disc_titles_req req = {0};
+        if (stream_control(s, STREAM_CTRL_GET_DISC_TITLES, &req) == STREAM_OK) {
+            if (req.disc_id[0]) {
+                snprintf(yu->disc_id, sizeof(yu->disc_id), "%s", req.disc_id);
+                node_map_add_string(&res, "disc_id", req.disc_id);
+            }
+            num_titles = req.num_titles;
+            for (int i = 0; i < req.num_titles; i++) {
+                struct mpv_node *t = node_array_add(arr, MPV_FORMAT_NODE_MAP);
+                node_map_add_int64(t, "index", req.titles[i].index);
+                node_map_add_int64(t, "mpls", req.titles[i].mpls);
+                node_map_add_double(t, "duration_sec", req.titles[i].duration_sec);
+                node_map_add_int64(t, "angle_count", req.titles[i].angle_count);
+            }
+            talloc_free(req.titles);
+        }
+    }
+    node_map_add_int64(&res, "num_titles", num_titles);
+    init_envelope(out_result, true, "completed", "OK", "",
+                  session_id, operation_id,
+                  yu->timeline_epoch, yu->output_epoch, yu->revision, false, &res);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
 int yu_control_execute(struct MPContext *mpctx,
                        const struct mpv_node *req,
                        struct mpv_node *out_result)
@@ -1019,7 +1303,8 @@ int yu_control_execute(struct MPContext *mpctx,
     }
 
     bool is_read_only = (strcmp(action, "get-snapshot") == 0 ||
-                         strcmp(action, "get-semantics") == 0);
+                         strcmp(action, "get-semantics") == 0 ||
+                         strcmp(action, "disc-list-titles") == 0);
     bool is_handshake = (strcmp(action, "handshake") == 0);
     bool is_begin_close = (strcmp(action, "begin-close") == 0);
 
@@ -1101,6 +1386,12 @@ int yu_control_execute(struct MPContext *mpctx,
         rc = handle_set_viewport(mpctx, session_id, operation_id, digest, payload, out_result);
     } else if (strcmp(action, "push-input") == 0) {
         rc = handle_push_input(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "disc-open-intent") == 0) {
+        rc = handle_disc_open_intent(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "disc-menu-failure-choice") == 0) {
+        rc = handle_disc_menu_failure_choice(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "disc-list-titles") == 0) {
+        rc = handle_disc_list_titles(mpctx, session_id, operation_id, out_result);
     } else if (is_read_only) {
         rc = handle_get_snapshot(mpctx, session_id, operation_id, payload, out_result);
     } else if (strcmp(action, "set-business-data") == 0) {

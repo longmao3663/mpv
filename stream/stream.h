@@ -108,6 +108,8 @@ enum stream_ctrl {
     STREAM_CTRL_NAV_DRAIN_ACK,       // flush done, release the held EOF
     STREAM_CTRL_GET_STREAMS,         // struct stream_streams_req*
     STREAM_CTRL_GET_SEGMENTS,        // struct stream_segments_req*
+    STREAM_CTRL_GET_DISC_TITLES,     // struct stream_disc_titles_req*
+    STREAM_CTRL_MENU_FAILURE_DECIDE, // struct stream_menu_failure_choice_req*
 };
 
 // Fetch the still image that a disc (DVD-Audio ASVS) associates with the given
@@ -209,6 +211,52 @@ struct stream_nav_state {
     bool sub_visible;   // disc says subs should be displayed
     int angle;          // 1-based current angle (0 if unknown)
     int num_angles;     // total angle count (0 if unknown or always 1)
+
+    // P3 separated Blu-ray navigation & runtime state (never conflated into menu_active).
+    bool popup_available;
+    bool still_indefinite;
+    char disc_id[65];
+    char requested_entry[32];
+    char actual_entry[32];
+    int playlist;
+    int play_item;
+    int clip_index;
+    int chapter;
+    int64_t playlist_time_ms;
+    uint64_t source_segment;
+    uint64_t in_time_90k;
+    uint64_t out_time_90k;
+    uint64_t start_time_90k;
+    bool bdj_detected;
+    bool libjvm_detected;
+    bool bdj_handled;
+    char jar_status[32];
+    char menu_failure_stage[32];
+    char menu_failure_id[64];
+    bool menu_retryable;
+    bool menu_can_main_title;
+    int dv_el_pid_hint;
+    int dv_stream_count;
+};
+
+struct stream_disc_title_info {
+    int index;
+    int mpls;
+    double duration_sec;
+    int angle_count;
+};
+
+struct stream_disc_titles_req {
+    char disc_id[65];
+    struct stream_disc_title_info *titles; // out: talloc'd, caller frees
+    int num_titles;
+};
+
+struct stream_menu_failure_choice_req {
+    const char *failure_id;
+    const char *choice; // "retry" | "main_title" | "cancel"
+    int result_rc;      // matches enum bd_menu_decide_rc
+    char actual_entry[32];
 };
 
 struct stream_name_req {
@@ -233,6 +281,9 @@ struct stream_decl_stream {
     int type;           // STREAM_VIDEO, STREAM_AUDIO, STREAM_SUB
     int id;
     const char *codec;  // static string, NULL when the disc does not say
+    bool is_dv_candidate;
+    bool is_pip;
+    uint8_t coding_type;
 };
 struct stream_streams_req {
     struct stream_decl_stream *streams; // out: talloc'd, the caller frees
@@ -255,6 +306,17 @@ struct stream_segment {
     struct stream_stream_id *present;   // the declared streams with data in
                                         // it, NULL when all of them have
     int num_present;
+
+    // P3 immutable 90 kHz PlayItem mapping & duplicate-clip isolation
+    bool has_90k_bounds;
+    uint64_t source_segment;
+    int32_t mpls;
+    int32_t play_item;
+    int32_t clip_index;
+    int32_t angle;
+    uint64_t in_time_90k;
+    uint64_t out_time_90k;
+    uint64_t start_time_90k;
 };
 struct stream_segments_req {
     struct stream_segment *segs;    // out: the stream's talloc'd array, oldest

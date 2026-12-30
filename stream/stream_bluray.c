@@ -44,6 +44,7 @@
 #include "options/path.h"
 #include "osdep/threads.h"
 #include "stream.h"
+#include "bluray_state.h"
 #include "osdep/io.h"
 #include "sub/osd.h"
 #include "sub/img_convert.h"
@@ -176,6 +177,28 @@ struct bluray_priv_s {
     int audio_stream_num;
     int sub_stream_num;
     bool sub_visible;
+
+    // P3 separated navigation, callback-gen safety, and BD-J failure fence.
+    struct bd_cb_gen_state cb_gen;
+    uint64_t cb_gen_token;
+    bool callbacks_registered;
+    bool worker_mode;
+    bool menu_failure_pending;
+    bool popup_available;
+    bool still_indefinite;
+    char disc_id[65];
+    char requested_entry[32];
+    char actual_entry[32];
+    uint64_t source_segment_seq;
+    struct bd_menu_failure_ctx failure;
+    uint64_t failure_seq;
+    bool bdj_detected;
+    bool libjvm_detected;
+    bool bdj_handled;
+    char jar_status[32];
+    int dv_el_pid_hint;
+    int dv_stream_count;
+    uint64_t last_tell_time_90k;
 };
 
 // Lazy (re-)allocation for an overlay plane's working+publish buffer pair.
@@ -325,12 +348,33 @@ static void bd_list_streams(const struct bluray_priv_s *priv, void *ta,
         {STREAM_AUDIO, ci->sec_audio_streams, ci->sec_audio_stream_count},
     };
     for (int l = 0; l < MP_ARRAY_SIZE(lists); l++) {
+        bool is_pip = (lists[l].si == ci->sec_video_streams);
         for (int i = 0; i < lists[l].count; i++) {
             const BLURAY_STREAM_INFO *si = &lists[l].si[i];
             MP_TARRAY_APPEND(ta, *list, *num, ((struct stream_decl_stream){
-                lists[l].type, si->pid, bd_codec_name(si->coding_type)}));
+                .type = lists[l].type,
+                .id = si->pid,
+                .codec = bd_codec_name(si->coding_type),
+                .is_pip = is_pip,
+                .coding_type = si->coding_type,
+            }));
         }
     }
+#if BLURAY_VERSION >= BLURAY_VERSION_CODE(1, 5, 0)
+    // Expose BLURAY_CLIP_INFO.dv_streams as candidate hints for disc_groups
+    // (PMT explicit dependency still takes precedence).
+    for (int i = 0; i < ci->dv_stream_count; i++) {
+        const BLURAY_STREAM_INFO *si = &ci->dv_streams[i];
+        MP_TARRAY_APPEND(ta, *list, *num, ((struct stream_decl_stream){
+            .type = STREAM_VIDEO,
+            .id = si->pid,
+            .codec = bd_codec_name(si->coding_type),
+            .is_dv_candidate = true,
+            .is_pip = false,
+            .coding_type = si->coding_type,
+        }));
+    }
+#endif
 }
 
 // Note a run of data starting at stream position `pos` (a clip change, a
@@ -339,11 +383,21 @@ static void bd_list_streams(const struct bluray_priv_s *priv, void *ta,
 static void bd_record_segment(struct bluray_priv_s *b, int64_t pos)
 {
     const BLURAY_CLIP_INFO *ci = bd_current_clip(b);
+    uint64_t seg_id = ++b->source_segment_seq;
     struct stream_segment seg = {
         .pos = pos,
         .raw_base = ci ? BD_TIME_TO_S(ci->in_time) : MP_NOPTS_VALUE,
         .time = ci ? BD_TIME_TO_S(ci->start_time)
-                   : BD_TIME_TO_S(bd_tell_time(b->bd)),
+                   : (b->bd && b->data_delivered && b->clip_open ? BD_TIME_TO_S(bd_tell_time(b->bd)) : 0.0),
+        .has_90k_bounds = (ci != NULL),
+        .source_segment = seg_id,
+        .mpls = b->current_playlist,
+        .play_item = b->current_playitem,
+        .clip_index = b->current_playitem >= 0 ? b->current_playitem : 0,
+        .angle = b->current_angle + 1,
+        .in_time_90k = ci ? ci->in_time : 0,
+        .out_time_90k = ci ? ci->out_time : 0,
+        .start_time_90k = ci ? ci->start_time : 0,
     };
     MP_TARRAY_APPEND(b, b->segs, b->num_segs, seg);
 }
@@ -456,6 +510,10 @@ static void bd_yuv_overlay_cb(void *handle, const struct bd_overlay_s *ov)
 
     struct bd_overlay_plane *p = &priv->ig;
     mp_mutex_lock(&priv->overlay_lock);
+    if (!bd_cb_gen_acquire(&priv->cb_gen, priv->cb_gen_token)) {
+        mp_mutex_unlock(&priv->overlay_lock);
+        return;
+    }
     switch (ov->cmd) {
     case BD_OVERLAY_INIT:
         if (bd_overlay_ensure(priv, p, ov->w, ov->h)) {
@@ -497,6 +555,7 @@ static void bd_yuv_overlay_cb(void *handle, const struct bd_overlay_s *ov)
     default:
         break;
     }
+    bd_cb_gen_release(&priv->cb_gen);
     mp_mutex_unlock(&priv->overlay_lock);
 }
 
@@ -550,6 +609,10 @@ static void bd_argb_overlay_cb(void *handle, const BD_ARGB_OVERLAY *ov)
     struct bd_overlay_plane *p = ov->plane == BD_OVERLAY_IG ? &priv->ig
                                                             : &priv->pg;
     mp_mutex_lock(&priv->overlay_lock);
+    if (!bd_cb_gen_acquire(&priv->cb_gen, priv->cb_gen_token)) {
+        mp_mutex_unlock(&priv->overlay_lock);
+        return;
+    }
     switch (ov->cmd) {
     case BD_ARGB_OVERLAY_INIT:
         if (bd_overlay_ensure(priv, p, ov->w, ov->h)) {
@@ -574,6 +637,7 @@ static void bd_argb_overlay_cb(void *handle, const BD_ARGB_OVERLAY *ov)
     default:
         break;
     }
+    bd_cb_gen_release(&priv->cb_gen);
     mp_mutex_unlock(&priv->overlay_lock);
 }
 
@@ -613,14 +677,37 @@ static void bluray_stream_close(stream_t *s)
     if (!priv)
         return;
 
-    if (priv->title_info)
-        bd_free_title_info(priv->title_info);
+    // P3 safe teardown sequence:
+    // 1. Invalidate callback generation token (rejects any new callback entry)
+    // 2. Unregister YUV & ARGB callbacks
+    // 3. Drain in-flight callback references
+    // 4. Free title info & close libbluray handle
+    mp_mutex_lock(&priv->overlay_lock);
+    bd_cb_gen_begin_close(&priv->cb_gen);
+    bool had_callbacks = priv->callbacks_registered || priv->hdmv_mode;
+    priv->callbacks_registered = false;
+    mp_mutex_unlock(&priv->overlay_lock);
+
     if (priv->bd) {
-        if (priv->hdmv_mode) {
+        if (had_callbacks) {
             bd_register_overlay_proc(priv->bd, NULL, NULL);
             bd_register_argb_overlay_proc(priv->bd, NULL, NULL, NULL);
         }
+        for (int spin = 0; spin < 1000; spin++) {
+            mp_mutex_lock(&priv->overlay_lock);
+            bool ready = bd_cb_gen_can_close(&priv->cb_gen);
+            mp_mutex_unlock(&priv->overlay_lock);
+            if (ready)
+                break;
+        }
+    }
+    if (priv->title_info) {
+        bd_free_title_info(priv->title_info);
+        priv->title_info = NULL;
+    }
+    if (priv->bd) {
         bd_close(priv->bd);
+        priv->bd = NULL;
     }
     mp_mutex_lock(&bluray_log_lock);
     // If we created the global log, unset it.
@@ -647,7 +734,12 @@ static int bluray_stream_fill_buffer(stream_t *s, void *buf, int len)
     mp_mutex_lock(&b->overlay_lock);
     uint32_t disc_id = b->discontinuity_id;
     bool resync_owed = b->resync_owed;
+    bool failure_pending = b->menu_failure_pending;
     mp_mutex_unlock(&b->overlay_lock);
+
+    // P3 Q8: stopped candidate playback awaiting explicit user menu-failure choice.
+    if (failure_pending)
+        return 0;
 
     // Resync pending, skip the read.
     if (resync_owed)
@@ -726,6 +818,7 @@ static int bluray_stream_fill_buffer(stream_t *s, void *buf, int len)
                 mp_mutex_lock(&b->overlay_lock);
                 b->still_active = true;
                 b->still_length = ev.param;
+                b->still_indefinite = (ev.param == 0);
                 mp_mutex_unlock(&b->overlay_lock);
             } else if (!bd_read_skip_still(b->bd)) {
                 // No next clip, so libbluray has nothing left to act on.
@@ -733,6 +826,13 @@ static int bluray_stream_fill_buffer(stream_t *s, void *buf, int len)
                 b->clip_open = false;
                 mp_mutex_unlock(&b->overlay_lock);
             }
+            break;
+        case BD_EVENT_POPUP:
+            mp_mutex_lock(&b->overlay_lock);
+            b->popup_available = ev.param != 0;
+            if (b->hdmv_mode)
+                b->nav_change_id++;
+            mp_mutex_unlock(&b->overlay_lock);
             break;
         case BD_EVENT_PLAYLIST: {
             int playlist = ev.param;
@@ -1301,11 +1401,36 @@ static int bluray_stream_control(stream_t *s, int cmd, void *arg)
             .sub_visible = b->sub_visible,
             .angle = b->current_angle + 1,
             .num_angles = ti ? ti->angle_count : 0,
+            .popup_available = b->popup_available,
+            .still_indefinite = b->still_indefinite,
+            .playlist = b->current_playlist,
+            .play_item = b->current_playitem,
+            .clip_index = b->current_playitem >= 0 ? b->current_playitem : 0,
+            .chapter = -1,
+            .playlist_time_ms = (int64_t)((b->last_tell_time_90k * UINT64_C(1000)) / BD_TIMEBASE),
+            .source_segment = b->source_segment_seq,
+            .in_time_90k = ci ? ci->in_time : 0,
+            .out_time_90k = ci ? ci->out_time : 0,
+            .start_time_90k = ci ? ci->start_time : 0,
+            .bdj_detected = b->bdj_detected,
+            .libjvm_detected = b->libjvm_detected,
+            .bdj_handled = b->bdj_handled,
+            .menu_retryable = b->failure.retryable,
+            .menu_can_main_title = (b->failure.available_actions & BD_ACT_MAIN_TITLE) != 0,
+            .dv_el_pid_hint = b->dv_el_pid_hint,
+            .dv_stream_count = b->dv_stream_count,
         };
+        snprintf(st->disc_id, sizeof(st->disc_id), "%s", b->disc_id);
+        snprintf(st->requested_entry, sizeof(st->requested_entry), "%s", b->requested_entry);
+        snprintf(st->actual_entry, sizeof(st->actual_entry), "%s", b->actual_entry);
+        snprintf(st->jar_status, sizeof(st->jar_status), "%s", b->jar_status);
+        snprintf(st->menu_failure_stage, sizeof(st->menu_failure_stage), "%s",
+                 bd_menu_failure_stage_name(b->failure.stage));
+        snprintf(st->menu_failure_id, sizeof(st->menu_failure_id), "%s",
+                 b->failure.failure_id);
         if (b->hdmv_mode) {
-            // There is no reliable "menu on screen" signal that covers both
-            // HDMV and BD-J (BD_EVENT_MENU is HDMV-only). Any visible overlay
-            // plane is treated as an active menu.
+            // Legacy menu_active kept for backward compatibility; P3 consumers
+            // read menu_visible / popup_available / focus_owner separately.
             st->nav_active = true;
             st->menu_active = b->ig.visible || b->pg.visible;
             st->still_active = b->still_active;
@@ -1314,6 +1439,83 @@ static int bluray_stream_control(stream_t *s, int cmd, void *arg)
             st->src_h = MPMAX(b->ig.disp_h, b->pg.disp_h);
             st->change_id = b->nav_change_id;
         }
+        mp_mutex_unlock(&b->overlay_lock);
+        return STREAM_OK;
+    }
+    case STREAM_CTRL_GET_DISC_TITLES: {
+        struct stream_disc_titles_req *req = arg;
+        if (!b->bd || !req)
+            return STREAM_ERROR;
+        mp_mutex_lock(&b->overlay_lock);
+        snprintf(req->disc_id, sizeof(req->disc_id), "%s", b->disc_id);
+        int n = b->num_titles;
+        mp_mutex_unlock(&b->overlay_lock);
+        req->num_titles = n;
+        req->titles = n > 0 ? talloc_array(NULL, struct stream_disc_title_info, n) : NULL;
+        for (int i = 0; i < n; i++) {
+            BLURAY_TITLE_INFO *ti = bd_get_title_info(b->bd, i, 0);
+            req->titles[i] = (struct stream_disc_title_info){
+                .index = i,
+                .mpls = ti ? (int)ti->playlist : -1,
+                .duration_sec = ti ? BD_TIME_TO_S(ti->duration) : 0.0,
+                .angle_count = ti ? (int)ti->angle_count : 0,
+            };
+            if (ti)
+                bd_free_title_info(ti);
+        }
+        return STREAM_OK;
+    }
+    case STREAM_CTRL_MENU_FAILURE_DECIDE: {
+        struct stream_menu_failure_choice_req *req = arg;
+        if (!req || !req->choice)
+            return STREAM_ERROR;
+        enum bd_menu_choice ch = BD_CHOICE_NONE;
+        if (strcmp(req->choice, "retry") == 0)
+            ch = BD_CHOICE_RETRY;
+        else if (strcmp(req->choice, "main_title") == 0)
+            ch = BD_CHOICE_MAIN_TITLE;
+        else if (strcmp(req->choice, "cancel") == 0)
+            ch = BD_CHOICE_CANCEL;
+
+        mp_mutex_lock(&b->overlay_lock);
+        int rc = bd_menu_failure_decide(&b->failure, req->failure_id, ch);
+        mp_mutex_unlock(&b->overlay_lock);
+        req->result_rc = rc;
+        if (rc == BD_DECIDE_OK && ch == BD_CHOICE_MAIN_TITLE) {
+            int main_t = bd_get_main_title(b->bd);
+            if (main_t >= 0 && play_title(b, main_t)) {
+                mp_mutex_lock(&b->overlay_lock);
+                b->current_title = main_t;
+                b->hdmv_mode = false;
+                b->menu_failure_pending = false;
+                b->cfg_title = BLURAY_DEFAULT_TITLE;
+                snprintf(b->actual_entry, sizeof(b->actual_entry), "bd://longest");
+                bd_menu_failure_reset(&b->failure);
+                b->discontinuity_id++;
+                mp_mutex_unlock(&b->overlay_lock);
+            }
+        } else if (rc == BD_DECIDE_OK && ch == BD_CHOICE_CANCEL) {
+            mp_mutex_lock(&b->overlay_lock);
+            b->menu_failure_pending = false;
+            mp_mutex_unlock(&b->overlay_lock);
+        } else if (rc == BD_DECIDE_OK && ch == BD_CHOICE_RETRY) {
+            mp_mutex_lock(&b->overlay_lock);
+            const BLURAY_DISC_INFO *info = bd_get_disc_info(b->bd);
+            bool can_retry = info && (!info->bdj_detected || info->bdj_handled) &&
+                             !info->no_menu_support;
+            mp_mutex_unlock(&b->overlay_lock);
+            if (can_retry && bd_play(b->bd)) {
+                mp_mutex_lock(&b->overlay_lock);
+                b->hdmv_mode = true;
+                b->menu_failure_pending = false;
+                snprintf(b->actual_entry, sizeof(b->actual_entry), "bd://menu");
+                bd_menu_failure_reset(&b->failure);
+                b->discontinuity_id++;
+                mp_mutex_unlock(&b->overlay_lock);
+            }
+        }
+        mp_mutex_lock(&b->overlay_lock);
+        snprintf(req->actual_entry, sizeof(req->actual_entry), "%s", b->actual_entry);
         mp_mutex_unlock(&b->overlay_lock);
         return STREAM_OK;
     }
@@ -1565,6 +1767,7 @@ static int bluray_stream_open_internal(stream_t *s)
 
     /* parse titles information */
     struct MPOpts *mpopts = mp_get_config_group(NULL, s->global, &mp_opt_root);
+    b->worker_mode = mpopts->yu_worker_mode;
     char **alang = mpopts->stream_lang[STREAM_AUDIO];
     char **slang = mpopts->stream_lang[STREAM_SUB];
     struct bd_lang_pick audio_pick = {0}, pg_pick = {0};
@@ -1615,6 +1818,33 @@ static int bluray_stream_open_internal(stream_t *s)
                info->num_hdmv_titles, info->num_bdj_titles,
                info->num_unsupported_titles);
 
+    // Populate P3 runtime status & hex disc_id.
+    bd_cb_gen_init(&b->cb_gen);
+    b->cb_gen_token = b->cb_gen.generation;
+    b->bdj_detected = info->bdj_detected != 0;
+    b->libjvm_detected = info->libjvm_detected != 0;
+    b->bdj_handled = info->bdj_handled != 0;
+    if (!b->bdj_detected) {
+        snprintf(b->jar_status, sizeof(b->jar_status), "not_required");
+    } else if (b->bdj_handled) {
+        snprintf(b->jar_status, sizeof(b->jar_status), "ok");
+    } else if (b->libjvm_detected) {
+        snprintf(b->jar_status, sizeof(b->jar_status), "missing_j2se_or_awt");
+    } else {
+        snprintf(b->jar_status, sizeof(b->jar_status), "unknown");
+    }
+    static const char kHex[] = "0123456789abcdef";
+    bool any_id = false;
+    for (int i = 0; i < 20; i++) {
+        if (info->disc_id[i])
+            any_id = true;
+        b->disc_id[i * 2]     = kHex[(info->disc_id[i] >> 4) & 0xF];
+        b->disc_id[i * 2 + 1] = kHex[info->disc_id[i] & 0xF];
+    }
+    b->disc_id[40] = '\0';
+    if (!any_id)
+        b->disc_id[0] = '\0';
+
     // demux_disc appends a synthetic "Disc Menu" edition at index num_titles
     if (b->cfg_title == b->num_titles)
         b->cfg_title = BLURAY_MENU_TITLE;
@@ -1623,6 +1853,24 @@ static int bluray_stream_open_internal(stream_t *s)
 
     // BD-J menus require a usable Java VM and libbluray's BD-J jar.
     if (b->hdmv_mode && info->bdj_detected && !info->bdj_handled) {
+        enum bd_menu_failure_stage fstage =
+            !info->libjvm_detected ? BD_FAIL_MISSING_JVM : BD_FAIL_MISSING_JAR;
+        if (b->worker_mode) {
+            // P3 Q8: NEVER silently fall back to main title in Worker mode!
+            // Stop candidate playback and wait for explicit user choice.
+            MP_WARN(s, "BD-J menu unavailable (%s); blocking auto-fallback in Worker mode.\n",
+                    bd_menu_failure_stage_name(fstage));
+            bd_menu_failure_set(&b->failure, fstage, true, b->num_titles > 0, ++b->failure_seq);
+            b->menu_failure_pending = true;
+            b->hdmv_mode = false;
+            b->actual_entry[0] = '\0';
+            s->fill_buffer = bluray_stream_fill_buffer;
+            s->close       = bluray_stream_close;
+            s->control     = bluray_stream_control;
+            s->priv        = b;
+            s->demuxer     = "+disc";
+            return STREAM_OK;
+        }
         if (!info->libjvm_detected) {
             MP_WARN(s, "This disc uses BD-J menus, but no Java VM was found. "
                        "Playing without menus. Install a JRE, and set JAVA_HOME "
@@ -1638,6 +1886,20 @@ static int bluray_stream_open_internal(stream_t *s)
     }
 
     if (b->hdmv_mode && info->no_menu_support) {
+        if (b->worker_mode) {
+            MP_WARN(s, "Disc index has no menu support; blocking auto-fallback in Worker mode.\n");
+            bd_menu_failure_set(&b->failure, BD_FAIL_NO_MENU_SUPPORT, false,
+                                b->num_titles > 0, ++b->failure_seq);
+            b->menu_failure_pending = true;
+            b->hdmv_mode = false;
+            b->actual_entry[0] = '\0';
+            s->fill_buffer = bluray_stream_fill_buffer;
+            s->close       = bluray_stream_close;
+            s->control     = bluray_stream_control;
+            s->priv        = b;
+            s->demuxer     = "+disc";
+            return STREAM_OK;
+        }
         MP_WARN(s, "This disc's index is missing or unreadable, playing "
                    "without menus.\n");
         b->hdmv_mode = false;
@@ -1649,16 +1911,37 @@ static int bluray_stream_open_internal(stream_t *s)
         bd_register_overlay_proc(bd, b, bd_yuv_overlay_cb);
         if (info->bdj_detected)
             bd_register_argb_overlay_proc(bd, b, bd_argb_overlay_cb, NULL);
+        b->callbacks_registered = true;
         if (!bd_play(bd)) {
+            if (b->worker_mode) {
+                MP_ERR(s, "bd_play() failed; blocking auto-fallback in Worker mode.\n");
+                bd_menu_failure_set(&b->failure, BD_FAIL_BD_PLAY_FAILED, true,
+                                    b->num_titles > 0, ++b->failure_seq);
+                b->menu_failure_pending = true;
+                b->hdmv_mode = false;
+                b->actual_entry[0] = '\0';
+                s->fill_buffer = bluray_stream_fill_buffer;
+                s->close       = bluray_stream_close;
+                s->control     = bluray_stream_control;
+                s->priv        = b;
+                s->demuxer     = "+disc";
+                return STREAM_OK;
+            }
             MP_ERR(s, "Couldn't start Blu-ray HDMV playback.\n");
             ret = STREAM_ERROR;
             goto err;
         }
+        snprintf(b->actual_entry, sizeof(b->actual_entry), "bd://menu");
         // BD_EVENT_PLAYLIST fills current_title in once the disc picks one.
         MP_VERBOSE(s, "bdnav: HDMV entered\n");
     } else if (!select_initial_title(s, bd_get_main_title(bd))) {
         ret = STREAM_ERROR;
         goto err;
+    } else {
+        if (b->cfg_title == BLURAY_PLAYLIST_TITLE)
+            snprintf(b->actual_entry, sizeof(b->actual_entry), "bd://mpls/%05d", b->cfg_playlist);
+        else
+            snprintf(b->actual_entry, sizeof(b->actual_entry), "bd://longest");
     }
 
     // Angle selection is only valid once a playlist has been picked.
@@ -1701,12 +1984,16 @@ static int bluray_stream_open(stream_t *s)
 
     if (edition_id >= 0) {
         b->cfg_title = edition_id;
+        snprintf(b->requested_entry, sizeof(b->requested_entry), "bd://%d", edition_id);
     } else if (title.len == 0 || bstr_equals0(title, "longest") ||
                bstr_equals0(title, "first"))
     {
         b->cfg_title = disc_menu ? BLURAY_MENU_TITLE : BLURAY_DEFAULT_TITLE;
+        snprintf(b->requested_entry, sizeof(b->requested_entry), "%s",
+                 disc_menu ? "bd://menu" : "bd://longest");
     } else if (bstr_equals0(title, "menu")) {
         b->cfg_title = BLURAY_MENU_TITLE;
+        snprintf(b->requested_entry, sizeof(b->requested_entry), "bd://menu");
     } else if (bstr_equals0(title, "mpls")) {
         bstr_split_tok(bdevice, "/", &title, &bdevice);
         long long pl = bstrtoll(title, &rest, 10);
@@ -1720,6 +2007,7 @@ static int bluray_stream_open(stream_t *s)
         }
         b->cfg_playlist = pl;
         b->cfg_title    = BLURAY_PLAYLIST_TITLE;
+        snprintf(b->requested_entry, sizeof(b->requested_entry), "bd://mpls/%05lld", pl);
     } else if (title.len) {
         long long t = bstrtoll(title, &rest, 10);
         if (rest.len) {

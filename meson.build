@@ -98,6 +98,7 @@ sources = files(
     'demux/demux.c',
     'demux/demux_cue.c',
     'demux/demux_disc.c',
+    'demux/disc_groups.c',
     'demux/demux_edl.c',
     'demux/demux_lavf.c',
     'demux/demux_mf.c',
@@ -881,7 +882,7 @@ libbluray = dependency('libbluray', version: '>= 1.0.2', required: get_option('l
 features += {'libbluray': libbluray.found()}
 if features['libbluray']
     dependencies += libbluray
-    sources += files('stream/stream_bluray.c')
+    sources += files('stream/stream_bluray.c', 'stream/bluray_state.c')
 endif
 
 libm = cc.find_library('m', required: false)

@@ -22,6 +22,7 @@
 #include "player/command.h"
 #include "player/core.h"
 #include "player/yu/yu_worker.h"
+#include "stream/stream.h"
 
 static bool is_safe_id_char(unsigned char c, bool allow_colon)
 {
@@ -60,13 +61,32 @@ bool yu_validate_local_media_path(const char *path)
 {
     if (!path || !path[0])
         return false;
-    // Reject URL schemes except Windows drive letters (e.g. C:\...) and P1-safe file://
+    // Reject URL schemes except Windows drive letters (e.g. C:\...), P1-safe file://,
+    // and P3-safe bd://menu, bd://longest, bd://mpls/XXXXX.
     const char *scheme = strstr(path, "://");
     if (scheme) {
         size_t slen = (size_t)(scheme - path);
         if (slen == 4 && strncasecmp(path, "file", 4) == 0)
             return true;
-        // Reject remote, script, and virtual/unsafe protocols in P1.
+        if (slen == 2 && strncasecmp(path, "bd", 2) == 0) {
+            const char *rest = scheme + 3;
+            if (strncmp(rest, "menu", 4) == 0 && (rest[4] == '\0' || rest[4] == '/'))
+                return true;
+            if (strncmp(rest, "longest", 7) == 0 && (rest[7] == '\0' || rest[7] == '/'))
+                return true;
+            if (strncmp(rest, "mpls/", 5) == 0) {
+                const char *p = rest + 5;
+                int digits = 0;
+                while (isdigit((unsigned char)*p) && digits < 6) {
+                    p++;
+                    digits++;
+                }
+                if (digits >= 1 && digits <= 5 && (*p == '\0' || *p == '/'))
+                    return true;
+            }
+            return false;
+        }
+        // Reject remote, script, and virtual/unsafe protocols.
         return false;
     }
     // Reject pseudo-protocols without "://" such as ytdl:, avdevice:, memory:, edl:
@@ -147,6 +167,19 @@ int yu_session_init(struct MPContext *mpctx)
     yu->geometry_revision = 1;
     yu->viewport_width_px = 3840;
     yu->viewport_height_px = 2160;
+
+    // P3 Blu-ray defaults (separated state, never conflated with disc-menu-active)
+    snprintf(yu->disc_jar_status, sizeof(yu->disc_jar_status), "unknown");
+    snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "none");
+    snprintf(yu->disc_focus_owner, sizeof(yu->disc_focus_owner), "controls");
+    snprintf(yu->disc_still_mode, sizeof(yu->disc_still_mode), "none");
+    snprintf(yu->disc_dep_source, sizeof(yu->disc_dep_source), "none");
+    snprintf(yu->disc_group_confidence, sizeof(yu->disc_group_confidence), "none");
+    yu->disc_title = -1;
+    yu->disc_mpls = -1;
+    yu->disc_play_item = -1;
+    yu->disc_clip_index = -1;
+    yu->disc_chapter = -1;
 
     mpctx->yu_session = yu;
     yu_ui_mpv_init(mpctx);
@@ -238,6 +271,74 @@ void yu_session_on_eof(struct MPContext *mpctx)
     if (pos != MP_NOPTS_VALUE && pos >= 0)
         yu->last_confirmed_position_sec = pos;
     yu_session_bump_revision(mpctx);
+}
+
+void yu_session_sync_disc_state(struct MPContext *mpctx,
+                                const struct stream_nav_state *nav,
+                                bool menu_visible)
+{
+    if (!mpctx || !mpctx->yu_session || !nav)
+        return;
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    bool changed = false;
+
+    if (yu->disc_menu_visible != menu_visible) {
+        yu->disc_menu_visible = menu_visible;
+        changed = true;
+    }
+    if (yu->disc_popup_available != nav->popup_available) {
+        yu->disc_popup_available = nav->popup_available;
+        changed = true;
+    }
+    const char *still_str = "none";
+    if (nav->still_active)
+        still_str = (nav->still_indefinite || nav->still_length <= 0.0) ? "indefinite" : "timed";
+    if (strcmp(yu->disc_still_mode, still_str) != 0) {
+        snprintf(yu->disc_still_mode, sizeof(yu->disc_still_mode), "%s", still_str);
+        changed = true;
+    }
+    if (nav->requested_entry[0] &&
+        strcmp(yu->disc_requested_entry, nav->requested_entry) != 0) {
+        snprintf(yu->disc_requested_entry, sizeof(yu->disc_requested_entry), "%s", nav->requested_entry);
+        changed = true;
+    }
+    if (strcmp(yu->disc_actual_entry, nav->actual_entry) != 0) {
+        snprintf(yu->disc_actual_entry, sizeof(yu->disc_actual_entry), "%s", nav->actual_entry);
+        changed = true;
+    }
+    if (strcmp(yu->disc_id, nav->disc_id) != 0) {
+        snprintf(yu->disc_id, sizeof(yu->disc_id), "%s", nav->disc_id);
+        changed = true;
+    }
+    if (yu->disc_mpls != nav->playlist || yu->disc_play_item != nav->play_item ||
+        yu->disc_clip_index != nav->clip_index || yu->disc_angle != nav->angle ||
+        yu->disc_source_segment != nav->source_segment) {
+        yu->disc_mpls = nav->playlist;
+        yu->disc_play_item = nav->play_item;
+        yu->disc_clip_index = nav->clip_index;
+        yu->disc_angle = nav->angle;
+        yu->disc_source_segment = nav->source_segment;
+        changed = true;
+    }
+    yu->disc_playlist_time_ms = nav->playlist_time_ms;
+    yu->disc_bdj_detected = nav->bdj_detected;
+    yu->disc_libjvm_detected = nav->libjvm_detected;
+    yu->disc_bdj_handled = nav->bdj_handled;
+    if (nav->jar_status[0])
+        snprintf(yu->disc_jar_status, sizeof(yu->disc_jar_status), "%s", nav->jar_status);
+    if (nav->menu_failure_stage[0] &&
+        strcmp(nav->menu_failure_stage, "none") != 0 &&
+        strcmp(yu->disc_failure_stage, nav->menu_failure_stage) != 0) {
+        snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "%s", nav->menu_failure_stage);
+        snprintf(yu->disc_failure_id, sizeof(yu->disc_failure_id), "%s", nav->menu_failure_id);
+        yu->disc_failure_retryable = nav->menu_retryable;
+        yu->disc_failure_can_main_title = nav->menu_can_main_title;
+        yu->disc_failure_decided = false;
+        yu->disc_failure_winner[0] = '\0';
+        changed = true;
+    }
+    if (changed)
+        yu_session_bump_revision(mpctx);
 }
 
 static void canonicalize_node(void *ta_ctx, const struct mpv_node *src,

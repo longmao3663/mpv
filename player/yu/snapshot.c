@@ -81,7 +81,7 @@ void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out)
     struct mpv_node *caps = node_map_add(out, "capabilities", MPV_FORMAT_NODE_ARRAY);
     const char *cap_names[] = {
         "session_state_v1", "json_ipc_whitelist_v1", "pid_auth_v1",
-        "guardian_mock_v1", "native_ui_4k_v1", NULL
+        "guardian_mock_v1", "native_ui_4k_v1", "disc_nav_v1", NULL
     };
     for (int i = 0; cap_names[i]; i++) {
         struct mpv_node *el = node_array_add(caps, MPV_FORMAT_NONE);
@@ -130,6 +130,78 @@ void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out)
     }
 }
 
+void yu_build_disc_state_node(struct MPContext *mpctx, struct mpv_node *out)
+{
+    struct yu_session_ctx *yu = mpctx ? mpctx->yu_session : NULL;
+    add_common_header(out, yu, yu != NULL);
+    if (!yu) {
+        node_map_add_string(out, "reason", "yu_worker_mode_disabled");
+        return;
+    }
+
+    node_map_add_string(out, "requested_entry", yu->disc_requested_entry);
+    node_map_add_string(out, "actual_entry", yu->disc_actual_entry);
+
+    struct mpv_node *rt = node_map_add(out, "runtime_status", MPV_FORMAT_NODE_MAP);
+    node_map_add_flag(rt, "bdj_detected", yu->disc_bdj_detected);
+    node_map_add_flag(rt, "libjvm_detected", yu->disc_libjvm_detected);
+    node_map_add_flag(rt, "bdj_handled", yu->disc_bdj_handled);
+    node_map_add_string(rt, "jar_status", yu->disc_jar_status[0] ? yu->disc_jar_status : "unknown");
+    node_map_add_string(rt, "failure_stage",
+                        yu->disc_failure_stage[0] ? yu->disc_failure_stage : "none");
+    node_map_add_string(rt, "failure_id", yu->disc_failure_id);
+    node_map_add_flag(rt, "retryable", yu->disc_failure_retryable);
+    struct mpv_node *acts = node_map_add(rt, "available_actions", MPV_FORMAT_NODE_ARRAY);
+    if (yu->disc_failure_stage[0] && strcmp(yu->disc_failure_stage, "none") != 0) {
+        if (yu->disc_failure_retryable) {
+            struct mpv_node *e = node_array_add(acts, MPV_FORMAT_NONE);
+            e->format = MPV_FORMAT_STRING;
+            e->u.string = talloc_strdup(acts->u.list, "retry");
+        }
+        if (yu->disc_failure_can_main_title) {
+            struct mpv_node *e = node_array_add(acts, MPV_FORMAT_NONE);
+            e->format = MPV_FORMAT_STRING;
+            e->u.string = talloc_strdup(acts->u.list, "main_title");
+        }
+        struct mpv_node *ec = node_array_add(acts, MPV_FORMAT_NONE);
+        ec->format = MPV_FORMAT_STRING;
+        ec->u.string = talloc_strdup(acts->u.list, "cancel");
+    }
+
+    node_map_add_flag(out, "menu_visible", yu->disc_menu_visible);
+    node_map_add_flag(out, "popup_available", yu->disc_popup_available);
+    node_map_add_string(out, "focus_owner",
+                        yu->disc_focus_owner[0] ? yu->disc_focus_owner : "controls");
+    node_map_add_string(out, "still_mode",
+                        yu->disc_still_mode[0] ? yu->disc_still_mode : "none");
+    node_map_add_string(out, "disc_id", yu->disc_id);
+    node_map_add_int64(out, "title", yu->disc_title);
+    node_map_add_int64(out, "mpls", yu->disc_mpls);
+    node_map_add_int64(out, "play_item", yu->disc_play_item);
+    node_map_add_int64(out, "clip_index", yu->disc_clip_index);
+    node_map_add_int64(out, "angle", yu->disc_angle);
+    node_map_add_int64(out, "chapter", yu->disc_chapter);
+    node_map_add_int64(out, "playlist_time_ms", yu->disc_playlist_time_ms);
+
+    struct mpv_node *sg = node_map_add(out, "stream_group", MPV_FORMAT_NODE_MAP);
+    node_map_add_int64(sg, "stream_group_revision", (int64_t)yu->disc_group_rev);
+    node_map_add_int64(sg, "source_segment", (int64_t)yu->disc_source_segment);
+    node_map_add_int64(sg, "bl_pid", yu->disc_bl_pid);
+    node_map_add_int64(sg, "el_pid", yu->disc_el_pid);
+    node_map_add_string(sg, "dependency_source",
+                        yu->disc_dep_source[0] ? yu->disc_dep_source : "none");
+    node_map_add_string(sg, "confidence",
+                        yu->disc_group_confidence[0] ? yu->disc_group_confidence : "none");
+    node_map_add_flag(sg, "selected_confirmed", yu->disc_selected_confirmed);
+
+    struct mpv_node *lim = node_map_add(out, "limitations", MPV_FORMAT_NODE_ARRAY);
+    (void)lim;
+    if (yu->disc_degrade_reason[0])
+        node_map_add_string(out, "degrade_reason", yu->disc_degrade_reason);
+    else
+        add_null_field(out, "degrade_reason");
+}
+
 void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *out)
 {
     struct yu_session_ctx *yu = mpctx ? mpctx->yu_session : NULL;
@@ -147,7 +219,7 @@ void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node
     *node_map_add(out, "yu-session-state", MPV_FORMAT_NONE) = session;
 
     struct mpv_node disc = {0};
-    yu_build_placeholder_state_node(mpctx, &disc);
+    yu_build_disc_state_node(mpctx, &disc);
     talloc_steal(out->u.list, disc.u.list);
     *node_map_add(out, "yu-disc-state", MPV_FORMAT_NONE) = disc;
 
@@ -192,7 +264,7 @@ int yu_property_session_state(void *ctx, struct m_property *prop, int action, vo
 
 int yu_property_disc_state(void *ctx, struct m_property *prop, int action, void *arg)
 {
-    return prop_readonly_node(ctx, action, arg, yu_build_placeholder_state_node);
+    return prop_readonly_node(ctx, action, arg, yu_build_disc_state_node);
 }
 
 int yu_property_video_state(void *ctx, struct m_property *prop, int action, void *arg)

@@ -48,6 +48,7 @@ struct chain {
     // no EL is paired.
     struct mp_user_filter *el_pair;
     struct sh_stream *el_sh;
+    uint64_t el_group_rev;
 
     struct vo *vo;
     struct ao *ao;
@@ -412,11 +413,21 @@ void mp_output_chain_set_seek_preroll_end(struct mp_output_chain *c, double pts)
 void mp_output_chain_set_el_stream(struct mp_output_chain *c,
                                    struct sh_stream *el_sh)
 {
+    mp_output_chain_set_el_stream_rev(c, el_sh, 0);
+}
+
+void mp_output_chain_set_el_stream_rev(struct mp_output_chain *c,
+                                       struct sh_stream *el_sh,
+                                       uint64_t group_rev)
+{
     struct chain *p = c->f->priv;
 
     mp_assert(p->type == MP_OUTPUT_CHAIN_VIDEO);
 
-    if (p->el_sh == el_sh && (!el_sh || p->el_pair))
+    // P3 R08: do NOT short-circuit when the same EL pointer is reused across a
+    // new stream_group_revision; tear down old el_pair and re-bind cleanly.
+    bool same_rev = (group_rev == 0) || (p->el_group_rev == group_rev);
+    if (p->el_sh == el_sh && same_rev && (!el_sh || p->el_pair))
         return;
 
     if (p->el_pair) {
@@ -429,6 +440,7 @@ void mp_output_chain_set_el_stream(struct mp_output_chain *c,
         talloc_free(p->el_pair->wrapper);
         p->el_pair = NULL;
         p->el_sh = NULL;
+        p->el_group_rev = 0;
     }
 
     if (el_sh) {
@@ -442,6 +454,7 @@ void mp_output_chain_set_el_stream(struct mp_output_chain *c,
             MP_TARRAY_APPEND(p, p->post_filters, p->num_post_filters, u);
             p->el_pair = u;
             p->el_sh = el_sh;
+            p->el_group_rev = group_rev;
         }
     }
 
