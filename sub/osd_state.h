@@ -17,6 +17,8 @@ enum mp_osdtype {
     OSDTYPE_EXTERNAL,
     OSDTYPE_EXTERNAL2,
 
+    OSDTYPE_YU_UI,
+
     OSDTYPE_COUNT
 };
 
@@ -46,7 +48,7 @@ struct osd_object {
     struct osd_external **externals;
     int num_externals;
 
-    // OSDTYPE_EXTERNAL2 / OSDTYPE_DISC_MENU
+    // OSDTYPE_EXTERNAL2 / OSDTYPE_DISC_MENU / OSDTYPE_YU_UI
     struct sub_bitmaps *image_overlay;
 
     // VO cache state

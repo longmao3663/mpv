@@ -20,6 +20,7 @@
 #include "misc/json.h"
 #include "misc/node.h"
 #include "player/core.h"
+#include "player/yu/ui/bridge.h"
 #include "player/yu/yu_worker.h"
 
 static int64_t current_worker_pid(void)
@@ -36,6 +37,7 @@ static const char *const kSupportedCaps[] = {
     "json_ipc_whitelist_v1",
     "pid_auth_v1",
     "guardian_mock_v1",
+    "native_ui_4k_v1",
     NULL
 };
 
@@ -684,6 +686,296 @@ static int handle_begin_close(struct MPContext *mpctx,
     return MPV_ERROR_SUCCESS;
 }
 
+static uint32_t parse_input_source(const char *s)
+{
+    if (!s) return YU_UI_INPUT_KEYBOARD;
+    if (strcmp(s, "mouse") == 0) return YU_UI_INPUT_MOUSE;
+    if (strcmp(s, "wheel") == 0) return YU_UI_INPUT_WHEEL;
+    if (strcmp(s, "remote") == 0) return YU_UI_INPUT_REMOTE;
+    if (strcmp(s, "media_key") == 0) return YU_UI_INPUT_MEDIA_KEY;
+    if (strcmp(s, "uia") == 0) return YU_UI_INPUT_UIA;
+    if (strcmp(s, "system") == 0) return YU_UI_INPUT_SYSTEM;
+    return YU_UI_INPUT_KEYBOARD;
+}
+
+static uint32_t parse_input_kind(const char *s)
+{
+    if (!s) return YU_UI_EV_KEY_DOWN;
+    if (strcmp(s, "key_up") == 0) return YU_UI_EV_KEY_UP;
+    if (strcmp(s, "pointer_move") == 0) return YU_UI_EV_POINTER_MOVE;
+    if (strcmp(s, "pointer_down") == 0) return YU_UI_EV_POINTER_DOWN;
+    if (strcmp(s, "pointer_up") == 0) return YU_UI_EV_POINTER_UP;
+    if (strcmp(s, "wheel") == 0) return YU_UI_EV_WHEEL;
+    if (strcmp(s, "focus_lost") == 0) return YU_UI_EV_FOCUS_LOST;
+    if (strcmp(s, "monitor_changed") == 0) return YU_UI_EV_MONITOR_CHANGED;
+    if (strcmp(s, "disconnect") == 0) return YU_UI_EV_DISCONNECT;
+    if (strcmp(s, "cancel_capture") == 0) return YU_UI_EV_CANCEL_CAPTURE;
+    if (strcmp(s, "emergency_exit") == 0) return YU_UI_EV_EMERGENCY_EXIT;
+    if (strcmp(s, "return_disc_focus") == 0) return YU_UI_EV_RETURN_DISC_FOCUS;
+    if (strcmp(s, "show_controls") == 0) return YU_UI_EV_SHOW_CONTROLS;
+    if (strcmp(s, "invoke_control") == 0) return YU_UI_EV_INVOKE_CONTROL;
+    if (strcmp(s, "set_reader_focus") == 0) return YU_UI_EV_SET_READER_FOCUS;
+    return YU_UI_EV_KEY_DOWN;
+}
+
+static uint32_t parse_key_code(const char *s)
+{
+    if (!s) return YU_UI_KEY_NONE;
+    if (strcmp(s, "enter") == 0) return YU_UI_KEY_ENTER;
+    if (strcmp(s, "space") == 0) return YU_UI_KEY_SPACE;
+    if (strcmp(s, "escape") == 0) return YU_UI_KEY_ESCAPE;
+    if (strcmp(s, "left") == 0) return YU_UI_KEY_LEFT;
+    if (strcmp(s, "right") == 0) return YU_UI_KEY_RIGHT;
+    if (strcmp(s, "up") == 0) return YU_UI_KEY_UP;
+    if (strcmp(s, "down") == 0) return YU_UI_KEY_DOWN;
+    if (strcmp(s, "menu") == 0) return YU_UI_KEY_MENU;
+    if (strcmp(s, "popup") == 0) return YU_UI_KEY_POPUP;
+    if (strcmp(s, "back") == 0) return YU_UI_KEY_BACK;
+    if (strcmp(s, "play_pause") == 0) return YU_UI_KEY_PLAY_PAUSE;
+    if (strcmp(s, "seek_back") == 0) return YU_UI_KEY_SEEK_BACK;
+    if (strcmp(s, "seek_fwd") == 0) return YU_UI_KEY_SEEK_FWD;
+    if (strcmp(s, "volume_up") == 0) return YU_UI_KEY_VOLUME_UP;
+    if (strcmp(s, "volume_down") == 0) return YU_UI_KEY_VOLUME_DOWN;
+    if (strcmp(s, "mute") == 0) return YU_UI_KEY_MUTE;
+    if (strcmp(s, "fullscreen") == 0) return YU_UI_KEY_FULLSCREEN;
+    if (strcmp(s, "color_red") == 0) return YU_UI_KEY_COLOR_RED;
+    if (strcmp(s, "color_green") == 0) return YU_UI_KEY_COLOR_GREEN;
+    if (strcmp(s, "color_yellow") == 0) return YU_UI_KEY_COLOR_YELLOW;
+    if (strcmp(s, "color_blue") == 0) return YU_UI_KEY_COLOR_BLUE;
+    if (strcmp(s, "controls") == 0) return YU_UI_KEY_CONTROLS;
+    return YU_UI_KEY_NONE;
+}
+
+static const char *disposition_name(uint32_t d)
+{
+    switch (d) {
+    case YU_UI_DISP_CONTROL_ACTION: return "control_action";
+    case YU_UI_DISP_DISC_HANDOFF:   return "disc_handoff";
+    case YU_UI_DISP_SHORTCUT:       return "shortcut";
+    case YU_UI_DISP_MODAL:          return "modal";
+    case YU_UI_DISP_EMERGENCY:      return "emergency";
+    case YU_UI_DISP_DROPPED_STALE:  return "dropped_stale";
+    case YU_UI_DISP_DROPPED_DUP:    return "dropped_dup";
+    case YU_UI_DISP_CANCELED:       return "canceled";
+    default:                        return "ignored";
+    }
+}
+
+static const char *focus_owner_name(uint32_t o)
+{
+    switch (o) {
+    case YU_UI_FOCUS_CONTROLS: return "controls";
+    case YU_UI_FOCUS_DISC:     return "disc";
+    case YU_UI_FOCUS_MODAL:    return "modal";
+    default:                   return "none";
+    }
+}
+
+static int handle_set_viewport(struct MPContext *mpctx,
+                               const char *session_id,
+                               const char *operation_id,
+                               const char *digest,
+                               const struct mpv_node *payload,
+                               struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    if (!yu->ui) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_CAPABILITY_UNAVAILABLE",
+                         "native_ui_4k_v1 is not initialized", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    yu_ui_viewport_t vp = {0};
+    vp.struct_size = sizeof(vp);
+    vp.abi_version = YU_UI_ABI_VERSION;
+    int64_t w = yu->viewport_width_px, h = yu->viewport_height_px;
+    int64_t grev = yu->geometry_revision + 1;
+    int64_t oep = (int64_t)yu->output_epoch;
+    double dpi = yu->dpi_scale > 0.0 ? yu->dpi_scale : 1.0;
+    double tscale = 1.0;
+    bool fs = yu->fullscreen_intent, rm = false, hc = false;
+
+    get_int_field(payload, "width_px", &w);
+    get_int_field(payload, "height_px", &h);
+    get_int_field(payload, "geometry_revision", &grev);
+    get_int_field(payload, "output_epoch", &oep);
+    get_double_field(payload, "dpi_scale", &dpi);
+    get_double_field(payload, "text_scale", &tscale);
+    get_bool_field(payload, "fullscreen", &fs);
+    get_bool_field(payload, "reduce_motion", &rm);
+    get_bool_field(payload, "high_contrast", &hc);
+
+    vp.width_px = (int32_t)w;
+    vp.height_px = (int32_t)h;
+    vp.geometry_revision = (uint64_t)(grev > 0 ? grev : 1);
+    vp.output_epoch = (uint64_t)(oep >= 0 ? oep : 0);
+    vp.dpi_scale = dpi > 0.0 ? dpi : 1.0;
+    vp.text_scale = (float)(tscale > 0.0 ? tscale : 1.0);
+    vp.fullscreen = fs ? 1 : 0;
+    vp.reduce_motion = rm ? 1 : 0;
+    vp.high_contrast = hc ? 1 : 0;
+    vp.video_rect_px.w = (int32_t)w;
+    vp.video_rect_px.h = (int32_t)h;
+
+    if (payload) {
+        struct mpv_node *vr = node_map_get((struct mpv_node *)payload, "video_rect");
+        if (vr && vr->format == MPV_FORMAT_NODE_MAP) {
+            int64_t vx = 0, vy = 0, vw = w, vh = h;
+            get_int_field(vr, "x", &vx);
+            get_int_field(vr, "y", &vy);
+            get_int_field(vr, "w", &vw);
+            get_int_field(vr, "h", &vh);
+            vp.video_rect_px.x = (int32_t)vx;
+            vp.video_rect_px.y = (int32_t)vy;
+            vp.video_rect_px.w = (int32_t)vw;
+            vp.video_rect_px.h = (int32_t)vh;
+        }
+    }
+
+    yu->viewport_width_px = w;
+    yu->viewport_height_px = h;
+    yu->geometry_revision = (int64_t)vp.geometry_revision;
+    yu->dpi_scale = vp.dpi_scale;
+    yu->fullscreen_intent = fs;
+
+    yu_ui_status_t st = yu_ui_set_viewport(yu->ui, &vp);
+    if (st != YU_UI_OK) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INTERNAL",
+                         "yu_ui_set_viewport failed", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    yu_ui_mpv_sync_osd(mpctx);
+    yu_ui_stats_t stats = {0};
+    yu_ui_get_stats(yu->ui, &stats);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_flag(&res, "accepted", true);
+    node_map_add_int64(&res, "geometry_revision", (int64_t)stats.geometry_revision);
+    node_map_add_int64(&res, "canvas_w", stats.canvas_w);
+    node_map_add_int64(&res, "canvas_h", stats.canvas_h);
+    node_map_add_double(&res, "scale", stats.scale);
+    node_map_add_flag(&res, "suspended", stats.suspended_zero_size != 0);
+    node_map_add_int64(&res, "layer_revision", (int64_t)stats.layer_revision);
+    yu_session_bump_revision(mpctx);
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_push_input(struct MPContext *mpctx,
+                             const char *session_id,
+                             const char *operation_id,
+                             const char *digest,
+                             const struct mpv_node *payload,
+                             struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    if (!yu->ui) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_CAPABILITY_UNAVAILABLE",
+                         "native_ui_4k_v1 is not initialized", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    yu_ui_input_event_t ev = {0};
+    ev.struct_size = sizeof(ev);
+    ev.abi_version = YU_UI_ABI_VERSION;
+    ev.source = parse_input_source(get_str_field(payload, "source"));
+    ev.kind = parse_input_kind(get_str_field(payload, "event_kind"));
+    ev.key_code = parse_key_code(get_str_field(payload, "key_code"));
+
+    bool rep = false;
+    get_bool_field(payload, "repeat", &rep);
+    ev.repeat = rep ? 1 : 0;
+
+    int64_t seq = 0, grev = 0, tlep = 0, mono = 0;
+    get_int_field(payload, "sequence", &seq);
+    get_int_field(payload, "geometry_revision", &grev);
+    get_int_field(payload, "timeline_epoch", &tlep);
+    get_int_field(payload, "monotonic_us", &mono);
+    ev.sequence = seq > 0 ? (uint64_t)seq : 0;
+    ev.geometry_revision = grev > 0 ? (uint64_t)grev : 0;
+    ev.timeline_epoch = tlep >= 0 ? (uint64_t)tlep : 0;
+    ev.monotonic_us = mono > 0 ? (uint64_t)mono : yu_monotonic_us();
+
+    get_double_field(payload, "x_px", &ev.x_px);
+    get_double_field(payload, "y_px", &ev.y_px);
+    get_double_field(payload, "wheel_delta", &ev.wheel_delta);
+
+    const char *dev = get_str_field(payload, "device_id");
+    const char *cid = get_str_field(payload, "control_id");
+    if (dev) snprintf(ev.device_id, sizeof(ev.device_id), "%s", dev);
+    if (cid) snprintf(ev.control_id, sizeof(ev.control_id), "%s", cid);
+
+    yu_ui_input_result_t ires = {0};
+    yu_ui_status_t st = yu_ui_push_input(yu->ui, &ev, &ires);
+    if (st != YU_UI_OK) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INTERNAL",
+                         "yu_ui_push_input failed", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    yu_ui_mpv_sync_osd(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_flag(&res, "consumed", ires.consumed != 0);
+    node_map_add_flag(&res, "controls_visible", ires.controls_visible != 0);
+    node_map_add_flag(&res, "auto_hide_paused", ires.auto_hide_paused != 0);
+    node_map_add_string(&res, "disposition", disposition_name(ires.disposition));
+    node_map_add_int64(&res, "action_kind", (int64_t)ires.action_kind);
+    node_map_add_string(&res, "focus_id", ires.focus_id);
+    node_map_add_string(&res, "focus_owner", focus_owner_name(ires.focus_owner));
+    node_map_add_int64(&res, "layer_revision", (int64_t)ires.layer_revision);
+    node_map_add_int64(&res, "action_count", (int64_t)ires.action_count);
+    node_map_add_int64(&res, "dropped_stale_inputs", (int64_t)ires.dropped_stale_inputs);
+    node_map_add_string(&res, "reason", ires.reason);
+
+    yu_session_bump_revision(mpctx);
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_get_semantics(struct MPContext *mpctx,
+                                const char *session_id,
+                                const char *operation_id,
+                                struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    if (!yu->ui) {
+        init_envelope(out_result, false, "rejected", "ERR_CAPABILITY_UNAVAILABLE",
+                      "native_ui_4k_v1 is not initialized", session_id, operation_id,
+                      yu->timeline_epoch, yu->output_epoch, yu->revision, false, NULL);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    uint32_t needed = 0;
+    yu_ui_get_semantics_json(yu->ui, NULL, 0, &needed);
+    void *tmp = talloc_new(NULL);
+    char *buf = talloc_zero_size(tmp, (size_t)needed + 1);
+    yu_ui_status_t st = yu_ui_get_semantics_json(yu->ui, buf, needed + 1, &needed);
+    if (st != YU_UI_OK) {
+        talloc_free(tmp);
+        init_envelope(out_result, false, "rejected", "ERR_INTERNAL",
+                      "yu_ui_get_semantics_json failed", session_id, operation_id,
+                      yu->timeline_epoch, yu->output_epoch, yu->revision, false, NULL);
+        return MPV_ERROR_SUCCESS;
+    }
+    struct mpv_node res = {0};
+    parse_json_to_node(tmp, buf, &res);
+    init_envelope(out_result, true, "completed", "OK", "",
+                  session_id, operation_id,
+                  yu->timeline_epoch, yu->output_epoch, yu->revision, false, &res);
+    talloc_free(tmp);
+    return MPV_ERROR_SUCCESS;
+}
+
 int yu_control_execute(struct MPContext *mpctx,
                        const struct mpv_node *req,
                        struct mpv_node *out_result)
@@ -726,7 +1018,8 @@ int yu_control_execute(struct MPContext *mpctx,
         return MPV_ERROR_SUCCESS;
     }
 
-    bool is_read_only = (strcmp(action, "get-snapshot") == 0);
+    bool is_read_only = (strcmp(action, "get-snapshot") == 0 ||
+                         strcmp(action, "get-semantics") == 0);
     bool is_handshake = (strcmp(action, "handshake") == 0);
     bool is_begin_close = (strcmp(action, "begin-close") == 0);
 
@@ -802,6 +1095,12 @@ int yu_control_execute(struct MPContext *mpctx,
     int rc;
     if (is_handshake) {
         rc = handle_handshake(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "get-semantics") == 0) {
+        rc = handle_get_semantics(mpctx, session_id, operation_id, out_result);
+    } else if (strcmp(action, "set-viewport") == 0) {
+        rc = handle_set_viewport(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "push-input") == 0) {
+        rc = handle_push_input(mpctx, session_id, operation_id, digest, payload, out_result);
     } else if (is_read_only) {
         rc = handle_get_snapshot(mpctx, session_id, operation_id, payload, out_result);
     } else if (strcmp(action, "set-business-data") == 0) {

@@ -183,10 +183,11 @@ sources = files(
     'player/sub.c',
     'player/video.c',
 
-    ## YU Player Core P1 Worker
+    ## YU Player Core P1 Worker & P2 Native 4K UI adapter
     'player/yu/session.c',
     'player/yu/control.c',
     'player/yu/snapshot.c',
+    'player/yu/ui_adapter.c',
 
     ## clipboard
     'player/clipboard/clipboard.c',
@@ -1994,6 +1995,35 @@ endif
 
 
 incdir_public = include_directories('./include')
+
+# YU Player Core P2 native 4K C++17 UI engine (narrow C ABI boundary)
+add_languages('cpp', native: false, required: true)
+yu_ui_sources = files(
+    'player/yu/ui/bridge.cpp',
+    'player/yu/ui/model/ui_model.cpp',
+    'player/yu/ui/layout/ui_layout.cpp',
+    'player/yu/ui/input/ui_input.cpp',
+    'player/yu/ui/raster/software_backend.cpp',
+)
+yu_ui_deps = []
+if win32
+    yu_ui_sources += files('player/yu/ui/win32/dwrite_d2d_backend.cpp')
+    cpp_comp = meson.get_compiler('cpp')
+    yu_ui_deps += [
+        cpp_comp.find_library('d2d1'),
+        cpp_comp.find_library('dwrite'),
+        cpp_comp.find_library('windowscodecs'),
+    ]
+endif
+yu_ui_lib = static_library('yu_ui', yu_ui_sources,
+                           include_directories: include_directories('.'),
+                           dependencies: yu_ui_deps,
+                           override_options: ['cpp_std=c++17', 'cpp_eh=default'],
+                           gnu_symbol_visibility: 'hidden',
+                           pic: true)
+yu_ui_dep = declare_dependency(link_with: yu_ui_lib)
+dependencies += [yu_ui_dep]
+
 client_h_define = cc.get_define('MPV_CLIENT_API_VERSION', prefix: '#include "mpv/client.h"',
                                 include_directories: incdir_public)
 major = client_h_define.split('|')[0].split('<<')[0].strip('() ')

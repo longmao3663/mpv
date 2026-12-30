@@ -61,6 +61,8 @@ struct yu_pending_action {
     int64_t preference_revision;
 };
 
+struct yu_ui_engine;
+
 struct yu_session_ctx {
     struct MPContext *mpctx;
     bool worker_mode;
@@ -116,6 +118,13 @@ struct yu_session_ctx {
 
     struct yu_idempotency_entry idempotency[YU_IDEMPOTENCY_CAPACITY];
     size_t idempotency_next;
+
+    // P2 native 4K UI engine (owned when worker_mode == true)
+    struct yu_ui_engine *ui;
+    uint64_t ui_frame_key;
+    uint64_t ui_last_uploaded_rev;
+    uint64_t ui_last_action_count;
+    bool ui_pts_frozen_observed;
 };
 
 // Validation helpers
@@ -156,6 +165,12 @@ void yu_idempotency_record(struct yu_session_ctx *yu,
 char *yu_compute_canonical_digest(void *ta_ctx,
                                   const char *action,
                                   const struct mpv_node *payload);
+
+// P2 native 4K UI adapter (implemented in player/yu/ui_adapter.c)
+void yu_ui_mpv_init(struct MPContext *mpctx);
+void yu_ui_mpv_uninit(struct MPContext *mpctx);
+void yu_ui_mpv_publish_state(struct MPContext *mpctx);
+void yu_ui_mpv_sync_osd(struct MPContext *mpctx);
 
 // Control command handler (executes under MPContext dispatch lock)
 int yu_control_execute(struct MPContext *mpctx,

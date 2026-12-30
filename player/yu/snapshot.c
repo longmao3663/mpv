@@ -80,7 +80,8 @@ void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out)
 
     struct mpv_node *caps = node_map_add(out, "capabilities", MPV_FORMAT_NODE_ARRAY);
     const char *cap_names[] = {
-        "session_state_v1", "json_ipc_whitelist_v1", "pid_auth_v1", "guardian_mock_v1", NULL
+        "session_state_v1", "json_ipc_whitelist_v1", "pid_auth_v1",
+        "guardian_mock_v1", "native_ui_4k_v1", NULL
     };
     for (int i = 0; cap_names[i]; i++) {
         struct mpv_node *el = node_array_add(caps, MPV_FORMAT_NONE);

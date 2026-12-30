@@ -144,8 +144,12 @@ int yu_session_init(struct MPContext *mpctx)
     snprintf(yu->decode_mode, sizeof(yu->decode_mode), "auto");
     snprintf(yu->recovery_phase, sizeof(yu->recovery_phase), "none");
     yu->dpi_scale = 1.0;
+    yu->geometry_revision = 1;
+    yu->viewport_width_px = 3840;
+    yu->viewport_height_px = 2160;
 
     mpctx->yu_session = yu;
+    yu_ui_mpv_init(mpctx);
     MP_VERBOSE(mpctx, "YU Worker mode active: session_id=%s controller_pid=%" PRId64 "\n",
                yu->session_id, yu->controller_pid);
     return 0;
@@ -155,6 +159,7 @@ void yu_session_uninit(struct MPContext *mpctx)
 {
     if (!mpctx || !mpctx->yu_session)
         return;
+    yu_ui_mpv_uninit(mpctx);
     mpctx->yu_session->lifecycle = YU_LIFECYCLE_CLOSED;
     talloc_free(mpctx->yu_session);
     mpctx->yu_session = NULL;
@@ -180,6 +185,8 @@ void yu_session_bump_revision(struct MPContext *mpctx)
     if (!mpctx || !mpctx->yu_session)
         return;
     mpctx->yu_session->revision++;
+    yu_ui_mpv_publish_state(mpctx);
+    yu_ui_mpv_sync_osd(mpctx);
     mp_notify_property(mpctx, "yu-session-state");
     mp_notify_property(mpctx, "yu-disc-state");
     mp_notify_property(mpctx, "yu-video-state");
