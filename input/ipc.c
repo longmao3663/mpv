@@ -25,6 +25,114 @@
 #include "options/options.h"
 #include "options/path.h"
 #include "player/client.h"
+#include "player/yu/yu_worker.h"
+
+static bool yu_str_in_list(const char *s, const char *const *list)
+{
+    if (!s)
+        return false;
+    for (int i = 0; list[i]; i++) {
+        if (strcmp(s, list[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool yu_worker_cmd_allowed(const char *cmd)
+{
+    static const char *const kAllowedCmds[] = {
+        "yu-control",
+        "observe_property",
+        "unobserve_property",
+        "get_property",
+        "set_property",
+        "loadfile",
+        "seek",
+        "discnav",
+        "stop",
+        "quit",
+        NULL
+    };
+    return yu_str_in_list(cmd, kAllowedCmds);
+}
+
+static bool yu_worker_prop_readable(const char *prop)
+{
+    static const char *const kReadableProps[] = {
+        "yu-session-state",
+        "yu-disc-state",
+        "yu-video-state",
+        "yu-output-state",
+        "time-pos",
+        "playback-time",
+        "time-remaining",
+        "duration",
+        "pause",
+        "eof-reached",
+        "seeking",
+        "core-idle",
+        "volume",
+        "mute",
+        "speed",
+        "track-list",
+        "aid",
+        "sid",
+        "vid",
+        "sub-visibility",
+        "sub-delay",
+        "audio-delay",
+        "edition",
+        "pid",
+        "filename",
+        "media-title",
+        "path",
+        "chapter",
+        "chapters",
+        "chapter-list",
+        NULL
+    };
+    return yu_str_in_list(prop, kReadableProps);
+}
+
+static bool yu_worker_prop_writable(const char *prop)
+{
+    static const char *const kWritableProps[] = {
+        "pause",
+        "volume",
+        "mute",
+        "speed",
+        "aid",
+        "sid",
+        "sub-visibility",
+        "sub-delay",
+        "audio-delay",
+        "edition",
+        NULL
+    };
+    return yu_str_in_list(prop, kWritableProps);
+}
+
+static void mpv_node_map_add(void *ta_parent, mpv_node *src, const char *key, mpv_node *val);
+static void mpv_node_map_add_null(void *ta_parent, mpv_node *src, const char *key);
+static void mpv_node_map_add_int64(void *ta_parent, mpv_node *src, const char *key, int64_t val);
+static void mpv_node_map_add_string(void *ta_parent, mpv_node *src, const char *key, const char *val);
+
+static char *yu_worker_error_reply(void *ta_parent, mpv_node *reqid_node,
+                                   const char *err_code)
+{
+    mpv_node reply_node = {.format = MPV_FORMAT_NODE_MAP, .u.list = NULL};
+    if (reqid_node) {
+        mpv_node_map_add(ta_parent, &reply_node, "request_id", reqid_node);
+    } else {
+        mpv_node_map_add_int64(ta_parent, &reply_node, "request_id", 0);
+    }
+    mpv_node_map_add_string(ta_parent, &reply_node, "error", err_code);
+    mpv_node_map_add_null(ta_parent, &reply_node, "data");
+    char *output = talloc_strdup(ta_parent, "");
+    json_write(&output, &reply_node);
+    output = ta_talloc_strdup_append(output, "\n");
+    return output;
+}
 
 static mpv_node *mpv_node_array_get(mpv_node *src, int index)
 {
@@ -177,6 +285,57 @@ static char *json_execute_command(struct mpv_handle *client, void *ta_parent,
         }
 
         cmd = cmd_str_node->u.string;
+    }
+
+    bool yu_worker = mp_client_is_yu_worker(client);
+    if (yu_worker) {
+        if (cmd_node->format != MPV_FORMAT_NODE_ARRAY || !cmd ||
+            !yu_worker_cmd_allowed(cmd)) {
+            return yu_worker_error_reply(ta_parent, reqid_node, "ERR_COMMAND_FORBIDDEN");
+        }
+        if (strcmp(cmd, "yu-control") == 0) {
+            if (cmd_node->u.list->num != 2 ||
+                cmd_node->u.list->values[1].format != MPV_FORMAT_NODE_MAP) {
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_INVALID_REQUEST");
+            }
+            mpv_node result_node = {0};
+            rc = mp_client_yu_control(client, &cmd_node->u.list->values[1], &result_node);
+            if (rc >= 0)
+                mpv_node_map_add(ta_parent, &reply_node, "data", &result_node);
+            talloc_free(result_node.u.list);
+            goto error;
+        }
+        if (strcmp(cmd, "set_property") == 0) {
+            if (cmd_node->u.list->num != 3 ||
+                cmd_node->u.list->values[1].format != MPV_FORMAT_STRING ||
+                !yu_worker_prop_writable(cmd_node->u.list->values[1].u.string)) {
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_COMMAND_FORBIDDEN");
+            }
+        } else if (strcmp(cmd, "get_property") == 0) {
+            if (cmd_node->u.list->num != 2 ||
+                cmd_node->u.list->values[1].format != MPV_FORMAT_STRING ||
+                !yu_worker_prop_readable(cmd_node->u.list->values[1].u.string)) {
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_COMMAND_FORBIDDEN");
+            }
+        } else if (strcmp(cmd, "observe_property") == 0) {
+            if (cmd_node->u.list->num != 3 ||
+                cmd_node->u.list->values[1].format != MPV_FORMAT_INT64 ||
+                cmd_node->u.list->values[2].format != MPV_FORMAT_STRING ||
+                !yu_worker_prop_readable(cmd_node->u.list->values[2].u.string)) {
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_COMMAND_FORBIDDEN");
+            }
+        } else if (strcmp(cmd, "loadfile") == 0) {
+            if (mp_client_yu_closing(client))
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_CLOSING");
+            if (!mp_client_yu_handshake_done(client))
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_HANDSHAKE_REQUIRED");
+            if (cmd_node->u.list->num < 2 ||
+                cmd_node->u.list->values[1].format != MPV_FORMAT_STRING ||
+                !mp_client_yu_validate_loadfile_path(client, cmd_node->u.list->values[1].u.string)) {
+                return yu_worker_error_reply(ta_parent, reqid_node, "ERR_COMMAND_FORBIDDEN");
+            }
+            mp_client_yu_clear_edition(client);
+        }
     }
 
     if (cmd && !strcmp("client_name", cmd)) {
@@ -403,9 +562,14 @@ char *mp_ipc_consume_next_command(struct mpv_handle *client, void *ctx, bstr *bu
 
     char *reply_msg = NULL;
     if (line0[0] == '\0' || line0[0] == '#') {
-        // skip
+        if (mp_client_is_yu_worker(client) && line0[0] == '#')
+            reply_msg = yu_worker_error_reply(tmp, NULL, "ERR_COMMAND_FORBIDDEN");
+    } else if (mp_client_is_yu_worker(client) && line.len > YU_IPC_MAX_LINE_BYTES) {
+        reply_msg = yu_worker_error_reply(tmp, NULL, "ERR_FRAME_TOO_LARGE");
     } else if (line0[0] == '{') {
         reply_msg = json_execute_command(client, tmp, line0);
+    } else if (mp_client_is_yu_worker(client)) {
+        reply_msg = yu_worker_error_reply(tmp, NULL, "ERR_COMMAND_FORBIDDEN");
     } else {
         reply_msg = text_execute_command(client, tmp, line0);
     }

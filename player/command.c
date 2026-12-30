@@ -50,6 +50,7 @@
 #include "filters/f_decoder_wrapper.h"
 #include "filters/f_output_chain.h"
 #include "command.h"
+#include "yu/yu_worker.h"
 #include "osdep/als.h"
 #include "osdep/threads.h"
 #include "osdep/timer.h"
@@ -5266,6 +5267,11 @@ static const struct m_property mp_properties_base[] = {
     {"clipboard", mp_property_clipboard},
     {"current-clipboard-backend", mp_property_current_clipboard_backend},
 
+    {"yu-session-state", yu_property_session_state},
+    {"yu-disc-state", yu_property_disc_state},
+    {"yu-video-state", yu_property_video_state},
+    {"yu-output-state", yu_property_output_state},
+
     M_PROPERTY_ALIAS("video", "vid"),
     M_PROPERTY_ALIAS("audio", "aid"),
     M_PROPERTY_ALIAS("sub", "sid"),
@@ -6935,6 +6941,7 @@ static void cmd_loadfile(void *p)
         if (mpctx->opts->position_save_on_quit) // requested in issue #1148
             mp_write_watch_later_conf(mpctx);
         mp_set_playlist_entry(mpctx, entry);
+        yu_session_on_loadfile(mpctx);
     }
     mp_notify(mpctx, MP_EVENT_CHANGE_PLAYLIST, NULL);
     mp_wakeup_core(mpctx);

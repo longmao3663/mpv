@@ -183,6 +183,11 @@ sources = files(
     'player/sub.c',
     'player/video.c',
 
+    ## YU Player Core P1 Worker
+    'player/yu/session.c',
+    'player/yu/control.c',
+    'player/yu/snapshot.c',
+
     ## clipboard
     'player/clipboard/clipboard.c',
     'player/clipboard/clipboard-vo.c',

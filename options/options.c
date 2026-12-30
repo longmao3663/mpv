@@ -927,6 +927,9 @@ static const m_option_t mp_opts[] = {
     {"input-ipc-server", OPT_STRING(ipc_path), .flags = M_OPT_FILE},
     {"input-ipc-client", OPT_STRING(ipc_client)},
 #endif
+    {"yu-worker-mode", OPT_BOOL(yu_worker_mode)},
+    {"yu-controller-pid", OPT_INT64(yu_controller_pid)},
+    {"yu-session-id", OPT_STRING(yu_session_id)},
 
     {"screenshot", OPT_SUBSTRUCT(screenshot_image_opts, screenshot_conf)},
     {"screenshot-template", OPT_STRING(screenshot_template)},

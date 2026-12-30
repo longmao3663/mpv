@@ -31,11 +31,14 @@
 #include "options/m_config.h"
 #include "options/options.h"
 #include "player/client.h"
+#include "player/yu/yu_worker.h"
 
 struct mp_ipc_ctx {
     struct mp_log *log;
     struct mp_client_api *client_api;
     const wchar_t *path;
+    bool yu_worker_mode;
+    int64_t yu_controller_pid;
 
     mp_thread thread;
     HANDLE death_event;
@@ -48,6 +51,7 @@ struct client_arg {
     char *client_name;
     HANDLE client_h;
     bool writable;
+    bool yu_worker_mode;
     OVERLAPPED write_ol;
 };
 
@@ -271,11 +275,20 @@ static MP_THREAD_VOID client_thread(void *p)
 
             bstr_xappend(NULL, &client_msg, (bstr){buf, r});
             while (bstrchr(client_msg, '\n') != -1) {
+                int nl = bstrchr(client_msg, '\n');
+                if (arg->yu_worker_mode && nl > YU_IPC_MAX_LINE_BYTES) {
+                    ipc_write_str(arg, "{\"request_id\":0,\"error\":\"ERR_FRAME_TOO_LARGE\",\"data\":null}\n");
+                    goto done;
+                }
                 char *reply_msg = mp_ipc_consume_next_command(arg->client,
                     NULL, &client_msg);
                 if (reply_msg && arg->writable)
                     ipc_write_str(arg, reply_msg);
                 talloc_free(reply_msg);
+            }
+            if (arg->yu_worker_mode && client_msg.len > YU_IPC_MAX_LINE_BYTES) {
+                ipc_write_str(arg, "{\"request_id\":0,\"error\":\"ERR_FRAME_TOO_LARGE\",\"data\":null}\n");
+                goto done;
             }
 
             // Begin the next read operation on the pipe
@@ -336,6 +349,7 @@ static void ipc_start_client_json(struct mp_ipc_ctx *ctx, int id, HANDLE h)
         .client_name = talloc_asprintf(client, "ipc-%d", id),
         .client_h = h,
         .writable = true,
+        .yu_worker_mode = ctx->yu_worker_mode,
     };
 
     ipc_start_client(ctx, client);
@@ -436,6 +450,25 @@ static MP_THREAD_VOID ipc_thread(void *p)
         // theoretical race condition where the client thread immediately
         // closes the handle and there are no active instances of the pipe
         client = server;
+        if (arg->yu_worker_mode) {
+            ULONG client_pid = 0;
+            if (!GetNamedPipeClientProcessId(client, &client_pid) ||
+                client_pid == 0 || (int64_t)client_pid != arg->yu_controller_pid) {
+                MP_ERR(arg, "Rejected unauthorized IPC pipe client PID (got %lu, expected %lld)\n",
+                       client_pid, (long long)arg->yu_controller_pid);
+                DisconnectNamedPipe(client);
+                CloseHandle(client);
+                client = INVALID_HANDLE_VALUE;
+                server = CreateNamedPipeW(arg->path, mode, state,
+                    PIPE_UNLIMITED_INSTANCES, bufsiz, bufsiz, 0, &sa);
+                if (server == INVALID_HANDLE_VALUE) {
+                    MP_ERR(arg, "Couldn't recreate pipe instance: %s\n",
+                        mp_LastError_to_str());
+                    goto done;
+                }
+                continue;
+            }
+        }
         server = CreateNamedPipeW(arg->path, mode, state,
             PIPE_UNLIMITED_INSTANCES, bufsiz, bufsiz, 0, &sa);
         if (server == INVALID_HANDLE_VALUE) {
@@ -469,6 +502,8 @@ struct mp_ipc_ctx *mp_init_ipc(struct mp_client_api *client_api,
     *arg = (struct mp_ipc_ctx){
         .log = mp_log_new(arg, global->log, "ipc"),
         .client_api = client_api,
+        .yu_worker_mode = opts->yu_worker_mode,
+        .yu_controller_pid = opts->yu_controller_pid,
     };
 
     if (opts->ipc_client && opts->ipc_client[0]) {

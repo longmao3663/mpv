@@ -63,6 +63,7 @@
 #include "audio/out/ao.h"
 #include "misc/thread_tools.h"
 #include "sub/osd.h"
+#include "yu/yu_worker.h"
 #include "video/out/vo.h"
 #if HAVE_CB1_ADAPTER
 #include "video/out/gpu_next/cb1/adapter.h"
@@ -187,6 +188,7 @@ void mp_destroy(struct MPContext *mpctx)
 
     mp_uninit_ipc(mpctx->ipc_ctx);
     mpctx->ipc_ctx = NULL;
+    yu_session_uninit(mpctx);
 
     uninit_audio_out(mpctx);
     uninit_video_out(mpctx);
@@ -448,6 +450,9 @@ int mp_initialize(struct MPContext *mpctx, char **options)
 #endif
 
     mp_dnd_init(mp_new_weak_client(mpctx->clients, "dnd"));
+
+    if (yu_session_init(mpctx) < 0)
+        return -1;
 
     mpctx->ipc_ctx = mp_init_ipc(mpctx->clients, mpctx->global);
 

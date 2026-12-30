@@ -37,6 +37,7 @@
 #include "options/options.h"
 #include "options/path.h"
 #include "player/client.h"
+#include "player/yu/yu_worker.h"
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -46,6 +47,8 @@ struct mp_ipc_ctx {
     struct mp_log *log;
     struct mp_client_api *client_api;
     const char *path;
+    bool yu_worker_mode;
+    int64_t yu_controller_pid;
 
     mp_thread thread;
     int death_pipe[2];
@@ -59,6 +62,7 @@ struct client_arg {
     int client_fd;
     bool close_client_fd;
     bool quit_on_close;
+    bool yu_worker_mode;
 
     bool writable;
 };
@@ -184,6 +188,11 @@ static MP_THREAD_VOID client_thread(void *p)
                 bstr_xappend(NULL, &client_msg, append);
 
                 while (bstrchr(client_msg, '\n') != -1) {
+                    int nl = bstrchr(client_msg, '\n');
+                    if (arg->yu_worker_mode && nl > YU_IPC_MAX_LINE_BYTES) {
+                        ipc_write_str(arg, "{\"request_id\":0,\"error\":\"ERR_FRAME_TOO_LARGE\",\"data\":null}\n");
+                        goto done;
+                    }
                     char *reply_msg = mp_ipc_consume_next_command(arg->client,
                         NULL, &client_msg);
 
@@ -197,6 +206,10 @@ static MP_THREAD_VOID client_thread(void *p)
                     }
 
                     talloc_free(reply_msg);
+                }
+                if (arg->yu_worker_mode && client_msg.len > YU_IPC_MAX_LINE_BYTES) {
+                    ipc_write_str(arg, "{\"request_id\":0,\"error\":\"ERR_FRAME_TOO_LARGE\",\"data\":null}\n");
+                    goto done;
                 }
             }
         }
@@ -258,6 +271,7 @@ static void ipc_start_client_json(struct mp_ipc_ctx *ctx, int id, int fd)
         .client_fd = fd,
         .close_client_fd = id >= 0,
         .quit_on_close = id < 0,
+        .yu_worker_mode = ctx->yu_worker_mode,
         .writable = true,
     };
 
@@ -347,6 +361,9 @@ static MP_THREAD_VOID ipc_thread(void *p)
         goto done;
     }
 
+    if (arg->yu_worker_mode && ipc_un.sun_path[0] != '\0')
+        chmod(ipc_un.sun_path, 0600);
+
     rc = listen(ipc_fd, 10);
     if (rc < 0) {
         MP_ERR(arg, "Could not listen on IPC socket\n");
@@ -392,6 +409,24 @@ static MP_THREAD_VOID ipc_thread(void *p)
                 continue;
             }
 
+            if (arg->yu_worker_mode) {
+#ifdef __linux__
+                struct ucred cred = {0};
+                socklen_t cred_len = sizeof(cred);
+                if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) < 0 ||
+                    cred.pid <= 0 || (int64_t)cred.pid != arg->yu_controller_pid) {
+                    MP_ERR(arg, "Rejected unauthorized IPC peer PID (got %ld, expected %" PRId64 ")\n",
+                           (long)cred.pid, arg->yu_controller_pid);
+                    close(client_fd);
+                    continue;
+                }
+#else
+                MP_ERR(arg, "yu-worker-mode peer PID auth unavailable on this platform\n");
+                close(client_fd);
+                continue;
+#endif
+            }
+
             ipc_start_client_json(arg, client_num++, client_fd);
         }
     }
@@ -410,10 +445,12 @@ struct mp_ipc_ctx *mp_init_ipc(struct mp_client_api *client_api,
 
     struct mp_ipc_ctx *arg = talloc_ptrtype(NULL, arg);
     *arg = (struct mp_ipc_ctx){
-        .log        = mp_log_new(arg, global->log, "ipc"),
-        .client_api = client_api,
-        .path       = mp_get_user_path(arg, global, opts->ipc_path),
-        .death_pipe = {-1, -1},
+        .log               = mp_log_new(arg, global->log, "ipc"),
+        .client_api        = client_api,
+        .path              = mp_get_user_path(arg, global, opts->ipc_path),
+        .yu_worker_mode    = opts->yu_worker_mode,
+        .yu_controller_pid = opts->yu_controller_pid,
+        .death_pipe        = {-1, -1},
     };
 
     if (opts->ipc_client && opts->ipc_client[0]) {

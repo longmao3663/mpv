@@ -1,0 +1,826 @@
+/*
+ * This file is part of mpv (YU Player Core P1 worker extensions).
+ *
+ * mpv is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include "common/common.h"
+#include "misc/json.h"
+#include "misc/node.h"
+#include "player/core.h"
+#include "player/yu/yu_worker.h"
+
+static int64_t current_worker_pid(void)
+{
+#ifdef _WIN32
+    return (int64_t)_getpid();
+#else
+    return (int64_t)getpid();
+#endif
+}
+
+static const char *const kSupportedCaps[] = {
+    "session_state_v1",
+    "json_ipc_whitelist_v1",
+    "pid_auth_v1",
+    "guardian_mock_v1",
+    NULL
+};
+
+static bool is_cap_supported(const char *cap)
+{
+    if (!cap)
+        return false;
+    for (int i = 0; kSupportedCaps[i]; i++) {
+        if (strcmp(kSupportedCaps[i], cap) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool key_in_list(const char *key, const char *const *allowed)
+{
+    for (int i = 0; allowed[i]; i++) {
+        if (strcmp(key, allowed[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool validate_payload_keys(const struct mpv_node *payload,
+                                  const char *const *allowed,
+                                  char *bad_key, size_t bad_key_sz)
+{
+    if (!payload || payload->format == MPV_FORMAT_NONE)
+        return true;
+    if (payload->format != MPV_FORMAT_NODE_MAP || !payload->u.list)
+        return false;
+    for (int i = 0; i < payload->u.list->num; i++) {
+        const char *k = payload->u.list->keys[i];
+        if (!k || !key_in_list(k, allowed)) {
+            if (bad_key && bad_key_sz > 0)
+                snprintf(bad_key, bad_key_sz, "%s", k ? k : "");
+            return false;
+        }
+    }
+    return true;
+}
+
+static void clone_node(void *ta_ctx, struct mpv_node *dst, const struct mpv_node *src)
+{
+    if (!src || src->format == MPV_FORMAT_NONE) {
+        dst->format = MPV_FORMAT_NONE;
+        return;
+    }
+    switch (src->format) {
+    case MPV_FORMAT_STRING:
+        dst->format = MPV_FORMAT_STRING;
+        dst->u.string = talloc_strdup(ta_ctx, src->u.string ? src->u.string : "");
+        break;
+    case MPV_FORMAT_FLAG:
+    case MPV_FORMAT_INT64:
+    case MPV_FORMAT_DOUBLE:
+        *dst = *src;
+        break;
+    case MPV_FORMAT_NODE_ARRAY: {
+        dst->format = MPV_FORMAT_NODE_ARRAY;
+        struct mpv_node_list *list = talloc_zero(ta_ctx, struct mpv_node_list);
+        if (src->u.list && src->u.list->num > 0) {
+            list->num = src->u.list->num;
+            list->values = talloc_array(list, struct mpv_node, list->num);
+            for (int i = 0; i < list->num; i++)
+                clone_node(list, &list->values[i], &src->u.list->values[i]);
+        }
+        dst->u.list = list;
+        break;
+    }
+    case MPV_FORMAT_NODE_MAP: {
+        dst->format = MPV_FORMAT_NODE_MAP;
+        struct mpv_node_list *list = talloc_zero(ta_ctx, struct mpv_node_list);
+        if (src->u.list && src->u.list->num > 0) {
+            list->num = src->u.list->num;
+            list->keys = talloc_array(list, char *, list->num);
+            list->values = talloc_array(list, struct mpv_node, list->num);
+            for (int i = 0; i < list->num; i++) {
+                list->keys[i] = talloc_strdup(list, src->u.list->keys[i] ? src->u.list->keys[i] : "");
+                clone_node(list, &list->values[i], &src->u.list->values[i]);
+            }
+        }
+        dst->u.list = list;
+        break;
+    }
+    default:
+        dst->format = MPV_FORMAT_NONE;
+        break;
+    }
+}
+
+static void init_envelope(struct mpv_node *out,
+                          bool ok,
+                          const char *status,
+                          const char *code,
+                          const char *message,
+                          const char *session_id,
+                          const char *operation_id,
+                          uint64_t timeline_epoch,
+                          uint64_t output_epoch,
+                          uint64_t revision,
+                          bool deduplicated,
+                          const struct mpv_node *result_opt)
+{
+    node_init(out, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_flag(out, "ok", ok);
+    node_map_add_string(out, "status", status ? status : (ok ? "completed" : "rejected"));
+    node_map_add_string(out, "code", code ? code : (ok ? "OK" : "ERR_INTERNAL"));
+    node_map_add_string(out, "message", message ? message : "");
+    node_map_add_string(out, "session_id", session_id ? session_id : "");
+    node_map_add_string(out, "operation_id", operation_id ? operation_id : "");
+    node_map_add_int64(out, "timeline_epoch", (int64_t)timeline_epoch);
+    node_map_add_int64(out, "output_epoch", (int64_t)output_epoch);
+    node_map_add_int64(out, "revision", (int64_t)revision);
+    node_map_add_flag(out, "deduplicated", deduplicated);
+
+    if (result_opt && result_opt->format != MPV_FORMAT_NONE) {
+        struct mpv_node *dst = node_map_add(out, "result", MPV_FORMAT_NONE);
+        clone_node(out->u.list, dst, result_opt);
+    } else {
+        node_map_add(out, "result", MPV_FORMAT_NODE_MAP);
+    }
+}
+
+static void add_str_list(struct mpv_node *parent_map, const char *key,
+                         const char *const *items)
+{
+    struct mpv_node *arr = node_map_add(parent_map, key, MPV_FORMAT_NODE_ARRAY);
+    for (int i = 0; items[i]; i++) {
+        struct mpv_node *el = node_array_add(arr, MPV_FORMAT_NONE);
+        el->format = MPV_FORMAT_STRING;
+        el->u.string = talloc_strdup(arr->u.list, items[i]);
+    }
+}
+
+static void fill_caps_array(struct mpv_node *parent_map, const char *key)
+{
+    add_str_list(parent_map, key, kSupportedCaps);
+}
+
+static bool get_int_field(const struct mpv_node *map, const char *key, int64_t *out)
+{
+    struct mpv_node *n = node_map_get((struct mpv_node *)map, key);
+    if (!n || n->format != MPV_FORMAT_INT64)
+        return false;
+    *out = n->u.int64;
+    return true;
+}
+
+static bool get_double_field(const struct mpv_node *map, const char *key, double *out)
+{
+    struct mpv_node *n = node_map_get((struct mpv_node *)map, key);
+    if (!n)
+        return false;
+    if (n->format == MPV_FORMAT_DOUBLE) {
+        *out = n->u.double_;
+        return true;
+    }
+    if (n->format == MPV_FORMAT_INT64) {
+        *out = (double)n->u.int64;
+        return true;
+    }
+    return false;
+}
+
+static bool get_bool_field(const struct mpv_node *map, const char *key, bool *out)
+{
+    struct mpv_node *n = node_map_get((struct mpv_node *)map, key);
+    if (!n || n->format != MPV_FORMAT_FLAG)
+        return false;
+    *out = n->u.flag;
+    return true;
+}
+
+static const char *get_str_field(const struct mpv_node *map, const char *key)
+{
+    struct mpv_node *n = node_map_get((struct mpv_node *)map, key);
+    if (!n || n->format != MPV_FORMAT_STRING)
+        return NULL;
+    return n->u.string;
+}
+
+static void parse_json_to_node(void *ta_ctx, const char *json_str, struct mpv_node *out)
+{
+    if (!json_str || !json_str[0]) {
+        node_init(out, MPV_FORMAT_NODE_MAP, NULL);
+        if (out->u.list)
+            talloc_steal(ta_ctx, out->u.list);
+        return;
+    }
+    char *copy = talloc_strdup(ta_ctx, json_str);
+    char *p = copy;
+    if (json_parse(ta_ctx, out, &p, MAX_JSON_DEPTH) < 0) {
+        node_init(out, MPV_FORMAT_NODE_MAP, NULL);
+        if (out->u.list)
+            talloc_steal(ta_ctx, out->u.list);
+    }
+}
+
+static void record_and_reply(struct yu_session_ctx *yu,
+                             struct mpv_node *out_result,
+                             const char *session_id,
+                             const char *operation_id,
+                             const char *digest_hex,
+                             bool ok,
+                             const char *status,
+                             const char *code,
+                             const char *message,
+                             const struct mpv_node *result_opt,
+                             bool cache_idempotency)
+{
+    if (cache_idempotency) {
+        yu_idempotency_record(yu, session_id, operation_id, digest_hex,
+                              status, code, message,
+                              yu->timeline_epoch, yu->output_epoch, yu->revision,
+                              result_opt);
+    } else {
+        snprintf(yu->last_op_id, sizeof(yu->last_op_id), "%s", operation_id ? operation_id : "");
+        snprintf(yu->last_op_status, sizeof(yu->last_op_status), "%s", status ? status : "");
+        snprintf(yu->last_op_code, sizeof(yu->last_op_code), "%s", code ? code : "");
+    }
+    init_envelope(out_result, ok, status, code, message,
+                  session_id, operation_id,
+                  yu->timeline_epoch, yu->output_epoch, yu->revision,
+                  false, result_opt);
+}
+
+static int handle_handshake(struct MPContext *mpctx,
+                            const char *session_id,
+                            const char *operation_id,
+                            const char *digest,
+                            const struct mpv_node *payload,
+                            struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    int64_t major_min = 0, major_max = 0, minor = 0;
+
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !get_int_field(payload, "protocol_major_min", &major_min) ||
+        !get_int_field(payload, "protocol_major_max", &major_max)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "handshake requires protocol_major_min and protocol_major_max",
+                         NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    get_int_field(payload, "protocol_minor", &minor);
+
+    if (YU_PROTOCOL_MAJOR < major_min || YU_PROTOCOL_MAJOR > major_max) {
+        struct mpv_node res = {0};
+        node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+        node_map_add_int64(&res, "supported_major", YU_PROTOCOL_MAJOR);
+        node_map_add_int64(&res, "supported_minor", YU_PROTOCOL_MINOR);
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+                 "supported protocol major is %d, requested range [%" PRId64 ", %" PRId64 "]",
+                 YU_PROTOCOL_MAJOR, major_min, major_max);
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_PROTOCOL_INCOMPATIBLE", msg, &res, true);
+        talloc_free(res.u.list);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    struct mpv_node *req_caps = node_map_get((struct mpv_node *)payload, "required_capabilities");
+    if (req_caps && req_caps->format == MPV_FORMAT_NODE_ARRAY && req_caps->u.list) {
+        for (int i = 0; i < req_caps->u.list->num; i++) {
+            struct mpv_node *c = &req_caps->u.list->values[i];
+            if (c->format != MPV_FORMAT_STRING || !is_cap_supported(c->u.string)) {
+                struct mpv_node res = {0};
+                node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+                node_map_add_string(&res, "missing_capability",
+                                    c->format == MPV_FORMAT_STRING ? c->u.string : "<invalid>");
+                fill_caps_array(&res, "supported_capabilities");
+                record_and_reply(yu, out_result, session_id, operation_id, digest,
+                                 false, "rejected", "ERR_PROTOCOL_INCOMPATIBLE",
+                                 "missing required capability", &res, true);
+                talloc_free(res.u.list);
+                return MPV_ERROR_SUCCESS;
+            }
+        }
+    }
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_int64(&res, "negotiated_major", YU_PROTOCOL_MAJOR);
+    node_map_add_int64(&res, "negotiated_minor", YU_PROTOCOL_MINOR);
+    node_map_add_string(&res, "worker_build_id", YU_WORKER_BUILD_ID);
+    node_map_add_int64(&res, "worker_pid", current_worker_pid());
+    fill_caps_array(&res, "capabilities");
+
+    struct mpv_node *missing_opt = node_map_add(&res, "missing_optional", MPV_FORMAT_NODE_ARRAY);
+    struct mpv_node *opt_caps = node_map_get((struct mpv_node *)payload, "optional_capabilities");
+    if (opt_caps && opt_caps->format == MPV_FORMAT_NODE_ARRAY && opt_caps->u.list) {
+        for (int i = 0; i < opt_caps->u.list->num; i++) {
+            struct mpv_node *c = &opt_caps->u.list->values[i];
+            if (c->format == MPV_FORMAT_STRING && !is_cap_supported(c->u.string)) {
+                struct mpv_node *el = node_array_add(missing_opt, MPV_FORMAT_NONE);
+                el->format = MPV_FORMAT_STRING;
+                el->u.string = talloc_strdup(missing_opt->u.list, c->u.string);
+            }
+        }
+    }
+
+    yu->handshake_done = true;
+    if (!yu->closing && yu->lifecycle == YU_LIFECYCLE_CONNECTING)
+        yu->lifecycle = YU_LIFECYCLE_OPENING;
+    yu_session_bump_revision(mpctx);
+
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_get_snapshot(struct MPContext *mpctx,
+                               const char *session_id,
+                               const char *operation_id,
+                               const struct mpv_node *payload,
+                               struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    struct mpv_node res = {0};
+    yu_build_four_domain_snapshot_node(mpctx, &res);
+
+    const char *qop = payload && payload->format == MPV_FORMAT_NODE_MAP
+        ? get_str_field(payload, "query_operation_id") : NULL;
+    if (qop && qop[0]) {
+        struct yu_idempotency_entry *rec = yu_idempotency_find(yu, session_id, qop);
+        if (rec) {
+            struct mpv_node *op_node = node_map_add(&res, "operation_record", MPV_FORMAT_NODE_MAP);
+            node_map_add_string(op_node, "operation_id", rec->operation_id);
+            node_map_add_string(op_node, "status", rec->status);
+            node_map_add_string(op_node, "code", rec->code);
+            node_map_add_int64(op_node, "revision", (int64_t)rec->revision);
+            node_map_add_int64(op_node, "timeline_epoch", (int64_t)rec->timeline_epoch);
+            node_map_add_int64(op_node, "output_epoch", (int64_t)rec->output_epoch);
+        } else {
+            node_map_add_string(&res, "operation_record", "UNKNOWN");
+        }
+    }
+
+    init_envelope(out_result, true, "completed", "OK", "",
+                  session_id, operation_id,
+                  yu->timeline_epoch, yu->output_epoch, yu->revision,
+                  false, &res);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_set_business_data(struct MPContext *mpctx,
+                                    const char *session_id,
+                                    const char *operation_id,
+                                    const char *digest,
+                                    const struct mpv_node *payload,
+                                    struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = {
+        "business_revision", "title", "media_identity", "source_kind",
+        "locale", "resume_position_sec", "auto_play", NULL
+    };
+    char bad_key[128] = {0};
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, bad_key, sizeof(bad_key))) {
+        char msg[192];
+        snprintf(msg, sizeof(msg), "forbidden or unknown field in set-business-data: %s",
+                 bad_key[0] ? bad_key : "<invalid payload>");
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST", msg, NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    const char *sk = get_str_field(payload, "source_kind");
+    if (sk && strcmp(sk, "local_file") != 0 &&
+        strcmp(sk, "bluray_bdmv") != 0 &&
+        strcmp(sk, "bluray_iso") != 0) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "invalid source_kind", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int64_t rev = yu->business_revision;
+    if (get_int_field(payload, "business_revision", &rev))
+        yu->business_revision = rev;
+    const char *title = get_str_field(payload, "title");
+    if (title)
+        snprintf(yu->title, sizeof(yu->title), "%s", title);
+    const char *mid = get_str_field(payload, "media_identity");
+    if (mid)
+        snprintf(yu->media_identity, sizeof(yu->media_identity), "%s", mid);
+    if (sk)
+        snprintf(yu->source_kind, sizeof(yu->source_kind), "%s", sk);
+    const char *loc = get_str_field(payload, "locale");
+    if (loc)
+        snprintf(yu->locale, sizeof(yu->locale), "%s", loc);
+    get_double_field(payload, "resume_position_sec", &yu->resume_position_sec);
+    get_bool_field(payload, "auto_play", &yu->auto_play);
+
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_int64(&res, "accepted_business_revision", yu->business_revision);
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_set_preferences(struct MPContext *mpctx,
+                                  const char *session_id,
+                                  const char *operation_id,
+                                  const char *digest,
+                                  const struct mpv_node *payload,
+                                  struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = {
+        "preference_revision", "auto_match_source_frame_rate", "dv_mode",
+        "audio_passthrough", "audio_passthrough_formats",
+        "audio_output_device", "decode_mode", NULL
+    };
+    char bad_key[128] = {0};
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, bad_key, sizeof(bad_key))) {
+        char msg[192];
+        snprintf(msg, sizeof(msg), "invalid field in set-preferences: %s",
+                 bad_key[0] ? bad_key : "<invalid payload>");
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST", msg, NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int64_t new_rev = 0;
+    if (!get_int_field(payload, "preference_revision", &new_rev)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "set-preferences requires integer preference_revision", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    if (new_rev < yu->preference_revision) {
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+                 "preference_revision %" PRId64 " is older than accepted %" PRId64,
+                 new_rev, yu->preference_revision);
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_PREFERENCE_CONFLICT", msg, NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    yu->preference_revision = new_rev;
+    get_bool_field(payload, "auto_match_source_frame_rate", &yu->auto_match_source_frame_rate);
+    const char *dv = get_str_field(payload, "dv_mode");
+    if (dv)
+        snprintf(yu->dv_mode, sizeof(yu->dv_mode), "%s", dv);
+    get_bool_field(payload, "audio_passthrough", &yu->audio_passthrough);
+    const char *dev = get_str_field(payload, "audio_output_device");
+    if (dev)
+        snprintf(yu->audio_output_device, sizeof(yu->audio_output_device), "%s", dev);
+    const char *dm = get_str_field(payload, "decode_mode");
+    if (dm)
+        snprintf(yu->decode_mode, sizeof(yu->decode_mode), "%s", dm);
+
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_int64(&res, "accepted_preference_revision", yu->preference_revision);
+    node_map_add(&res, "deferred_fields", MPV_FORMAT_NODE_ARRAY);
+
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_set_output_intent(struct MPContext *mpctx,
+                                    const char *session_id,
+                                    const char *operation_id,
+                                    const char *digest,
+                                    const struct mpv_node *payload,
+                                    struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = {
+        "intent_revision", "fullscreen", "tv_led_preferred",
+        "viewport_width_px", "viewport_height_px",
+        "geometry_revision", "dpi_scale", NULL
+    };
+    char bad_key[128] = {0};
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, bad_key, sizeof(bad_key))) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "invalid field in set-output-intent", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int64_t irev = yu->intent_revision;
+    if (get_int_field(payload, "intent_revision", &irev))
+        yu->intent_revision = irev;
+    get_bool_field(payload, "fullscreen", &yu->fullscreen_intent);
+    get_bool_field(payload, "tv_led_preferred", &yu->tv_led_preferred);
+    get_int_field(payload, "viewport_width_px", &yu->viewport_width_px);
+    get_int_field(payload, "viewport_height_px", &yu->viewport_height_px);
+    get_int_field(payload, "geometry_revision", &yu->geometry_revision);
+    get_double_field(payload, "dpi_scale", &yu->dpi_scale);
+
+    // P1: intent only — never changes physical display directly.
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_int64(&res, "accepted_intent_revision", yu->intent_revision);
+    node_map_add_flag(&res, "physical_mode_changed", false);
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "accepted", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_ack_action(struct MPContext *mpctx,
+                             const char *session_id,
+                             const char *operation_id,
+                             const char *digest,
+                             const struct mpv_node *payload,
+                             struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = {
+        "action_id", "outcome", "error_code", "preference_revision", NULL
+    };
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, NULL, 0)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "invalid payload in ack-action", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    const char *action_id = get_str_field(payload, "action_id");
+    const char *outcome = get_str_field(payload, "outcome");
+    const char *err_code = get_str_field(payload, "error_code");
+    if (!action_id || !action_id[0] || !outcome ||
+        (strcmp(outcome, "completed") != 0 &&
+         strcmp(outcome, "rejected") != 0 &&
+         strcmp(outcome, "canceled") != 0)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "ack-action requires valid action_id and outcome", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    struct yu_pending_action *found = NULL;
+    for (int i = 0; i < yu->num_pending_actions; i++) {
+        if (strcmp(yu->pending_actions[i].action_id, action_id) == 0) {
+            found = &yu->pending_actions[i];
+            break;
+        }
+    }
+    if (!found) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_ACTION_NOT_FOUND",
+                         "pending action_id not found", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    if (found->acked) {
+        if (strcmp(found->outcome, outcome) == 0 &&
+            strcmp(found->error_code, err_code ? err_code : "OK") == 0) {
+            struct mpv_node res = {0};
+            node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+            node_map_add_string(&res, "action_id", action_id);
+            node_map_add_string(&res, "outcome", found->outcome);
+            init_envelope(out_result, true, "completed", "OK", "idempotent replay",
+                          session_id, operation_id,
+                          yu->timeline_epoch, yu->output_epoch, yu->revision,
+                          true, &res);
+            talloc_free(res.u.list);
+            return MPV_ERROR_SUCCESS;
+        }
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_IDEMPOTENCY_CONFLICT",
+                         "action_id already acked with different outcome", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    found->acked = true;
+    snprintf(found->outcome, sizeof(found->outcome), "%s", outcome);
+    snprintf(found->error_code, sizeof(found->error_code), "%s", err_code ? err_code : "OK");
+    get_int_field(payload, "preference_revision", &found->preference_revision);
+
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_string(&res, "action_id", action_id);
+    node_map_add_string(&res, "outcome", found->outcome);
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_begin_close(struct MPContext *mpctx,
+                              const char *session_id,
+                              const char *operation_id,
+                              const char *digest,
+                              const struct mpv_node *payload,
+                              struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    const char *reason = payload && payload->format == MPV_FORMAT_NODE_MAP
+        ? get_str_field(payload, "reason") : NULL;
+    if (!reason ||
+        (strcmp(reason, "user_back") != 0 &&
+         strcmp(reason, "replace_media") != 0 &&
+         strcmp(reason, "app_exit") != 0 &&
+         strcmp(reason, "error") != 0 &&
+         strcmp(reason, "ipc_timeout") != 0 &&
+         strcmp(reason, "cancel") != 0)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "invalid begin-close reason", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    double pos = get_playback_time(mpctx);
+    if (pos != MP_NOPTS_VALUE && pos >= 0)
+        yu->last_confirmed_position_sec = pos;
+
+    yu->closing = true;
+    yu->lifecycle = YU_LIFECYCLE_CLOSING;
+    snprintf(yu->close_reason, sizeof(yu->close_reason), "%s", reason);
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_string(&res, "lifecycle", yu_lifecycle_name(yu->lifecycle));
+    node_map_add_double(&res, "last_confirmed_position_sec", yu->last_confirmed_position_sec);
+    node_map_add_string(&res, "recovery_phase", yu->recovery_phase);
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     true, "completed", "OK", "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+int yu_control_execute(struct MPContext *mpctx,
+                       const struct mpv_node *req,
+                       struct mpv_node *out_result)
+{
+    if (!mpctx || !mpctx->yu_session) {
+        init_envelope(out_result, false, "rejected", "ERR_CAPABILITY_UNAVAILABLE",
+                      "yu-worker-mode is not enabled", "", "", 0, 0, 0, false, NULL);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    if (!req || req->format != MPV_FORMAT_NODE_MAP) {
+        init_envelope(out_result, false, "rejected", "ERR_INVALID_REQUEST",
+                      "yu-control argument must be a JSON object",
+                      yu->session_id, "", yu->timeline_epoch, yu->output_epoch,
+                      yu->revision, false, NULL);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    const char *action = get_str_field(req, "action");
+    const char *session_id = get_str_field(req, "session_id");
+    const char *operation_id = get_str_field(req, "operation_id");
+    struct mpv_node *payload = node_map_get((struct mpv_node *)req, "payload");
+
+    if (!action || !action[0] || !session_id || !operation_id ||
+        !yu_validate_operation_id(operation_id)) {
+        init_envelope(out_result, false, "rejected", "ERR_INVALID_REQUEST",
+                      "missing or invalid action/session_id/operation_id",
+                      session_id ? session_id : "",
+                      operation_id ? operation_id : "",
+                      yu->timeline_epoch, yu->output_epoch, yu->revision, false, NULL);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    if (strcmp(session_id, yu->session_id) != 0) {
+        init_envelope(out_result, false, "rejected", "ERR_SESSION_MISMATCH",
+                      "session_id does not match worker --yu-session-id",
+                      session_id, operation_id,
+                      yu->timeline_epoch, yu->output_epoch, yu->revision, false, NULL);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    bool is_read_only = (strcmp(action, "get-snapshot") == 0);
+    bool is_handshake = (strcmp(action, "handshake") == 0);
+    bool is_begin_close = (strcmp(action, "begin-close") == 0);
+
+    void *tmp = talloc_new(NULL);
+    char *digest = yu_compute_canonical_digest(tmp, action, payload);
+
+    // Check idempotency record for mutating actions.
+    if (!is_read_only) {
+        struct yu_idempotency_entry *existing =
+            yu_idempotency_find(yu, session_id, operation_id);
+        if (existing) {
+            if (strcmp(existing->digest_hex, digest) == 0) {
+                struct mpv_node saved_res = {0};
+                parse_json_to_node(tmp, existing->result_json, &saved_res);
+                bool ok = strcmp(existing->code, "OK") == 0;
+                init_envelope(out_result, ok, existing->status, existing->code,
+                              "idempotent replay", session_id, operation_id,
+                              existing->timeline_epoch, existing->output_epoch,
+                              existing->revision, true, &saved_res);
+                talloc_free(tmp);
+                return MPV_ERROR_SUCCESS;
+            }
+            init_envelope(out_result, false, "rejected", "ERR_IDEMPOTENCY_CONFLICT",
+                          "operation_id already recorded with a different payload digest",
+                          session_id, operation_id,
+                          yu->timeline_epoch, yu->output_epoch, yu->revision, false, NULL);
+            talloc_free(tmp);
+            return MPV_ERROR_SUCCESS;
+        }
+    }
+
+    // Check optional epoch preconditions.
+    int64_t exp_tl = 0, exp_out = 0;
+    if (get_int_field(req, "expected_timeline_epoch", &exp_tl) &&
+        (uint64_t)exp_tl != yu->timeline_epoch) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_EPOCH_MISMATCH",
+                         "expected_timeline_epoch does not match current timeline_epoch",
+                         NULL, !is_read_only);
+        talloc_free(tmp);
+        return MPV_ERROR_SUCCESS;
+    }
+    if (get_int_field(req, "expected_output_epoch", &exp_out) &&
+        (uint64_t)exp_out != yu->output_epoch) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_EPOCH_MISMATCH",
+                         "expected_output_epoch does not match current output_epoch",
+                         NULL, !is_read_only);
+        talloc_free(tmp);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    // Freeze writes after begin-close.
+    if (yu->closing && !is_read_only && !is_begin_close) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_CLOSING",
+                         "session is closing; new writes are rejected",
+                         NULL, true);
+        talloc_free(tmp);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    // Require handshake before protected mutating actions.
+    if (!yu->handshake_done && !is_handshake && !is_read_only && !is_begin_close) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_HANDSHAKE_REQUIRED",
+                         "handshake must complete before this action",
+                         NULL, true);
+        talloc_free(tmp);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int rc;
+    if (is_handshake) {
+        rc = handle_handshake(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (is_read_only) {
+        rc = handle_get_snapshot(mpctx, session_id, operation_id, payload, out_result);
+    } else if (strcmp(action, "set-business-data") == 0) {
+        rc = handle_set_business_data(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "set-preferences") == 0) {
+        rc = handle_set_preferences(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "set-output-intent") == 0) {
+        rc = handle_set_output_intent(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "ack-action") == 0) {
+        rc = handle_ack_action(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (is_begin_close) {
+        rc = handle_begin_close(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "unknown yu-control action", NULL, true);
+        rc = MPV_ERROR_SUCCESS;
+    }
+
+    talloc_free(tmp);
+    return rc;
+}

@@ -46,6 +46,7 @@
 #include "command.h"
 #include "core.h"
 #include "client.h"
+#include "yu/yu_worker.h"
 
 /*
  * Locking hierarchy:
@@ -2264,4 +2265,59 @@ bool mp_streamcb_lookup(struct mpv_global *g, const char *protocol,
     }
     mp_mutex_unlock(&clients->lock);
     return found;
+}
+
+bool mp_client_is_yu_worker(struct mpv_handle *ctx)
+{
+    return ctx && ctx->mpctx && yu_session_is_active_worker(ctx->mpctx);
+}
+
+bool mp_client_yu_handshake_done(struct mpv_handle *ctx)
+{
+    if (!ctx || !ctx->mpctx)
+        return false;
+    bool done = false;
+    mp_dispatch_lock(ctx->mpctx->dispatch);
+    done = yu_session_is_handshake_done(ctx->mpctx);
+    mp_dispatch_unlock(ctx->mpctx->dispatch);
+    return done;
+}
+
+bool mp_client_yu_closing(struct mpv_handle *ctx)
+{
+    if (!ctx || !ctx->mpctx)
+        return false;
+    bool closing = false;
+    mp_dispatch_lock(ctx->mpctx->dispatch);
+    closing = yu_session_is_closing(ctx->mpctx);
+    mp_dispatch_unlock(ctx->mpctx->dispatch);
+    return closing;
+}
+
+bool mp_client_yu_validate_loadfile_path(struct mpv_handle *ctx, const char *path)
+{
+    (void)ctx;
+    return yu_validate_local_media_path(path);
+}
+
+void mp_client_yu_clear_edition(struct mpv_handle *ctx)
+{
+    if (!ctx || !ctx->mpctx)
+        return;
+    mp_dispatch_lock(ctx->mpctx->dispatch);
+    ctx->mpctx->opts->edition_id = -1;
+    mp_dispatch_unlock(ctx->mpctx->dispatch);
+}
+
+int mp_client_yu_control(struct mpv_handle *ctx, const struct mpv_node *req,
+                         struct mpv_node *out_result)
+{
+    if (!ctx || !ctx->mpctx)
+        return MPV_ERROR_INVALID_PARAMETER;
+    int rc;
+    mp_dispatch_lock(ctx->mpctx->dispatch);
+    rc = yu_control_execute(ctx->mpctx, req, out_result);
+    mp_dispatch_unlock(ctx->mpctx->dispatch);
+    mp_wakeup_core(ctx->mpctx);
+    return rc;
 }

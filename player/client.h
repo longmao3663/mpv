@@ -54,4 +54,13 @@ void kill_video_async(struct mp_client_api *client_api);
 bool mp_streamcb_lookup(struct mpv_global *g, const char *protocol,
                         void **out_user_data, mpv_stream_cb_open_ro_fn *out_fn);
 
+// YU Player Core P1 Worker IPC helpers
+bool mp_client_is_yu_worker(struct mpv_handle *ctx);
+bool mp_client_yu_handshake_done(struct mpv_handle *ctx);
+bool mp_client_yu_closing(struct mpv_handle *ctx);
+bool mp_client_yu_validate_loadfile_path(struct mpv_handle *ctx, const char *path);
+void mp_client_yu_clear_edition(struct mpv_handle *ctx);
+int mp_client_yu_control(struct mpv_handle *ctx, const struct mpv_node *req,
+                         struct mpv_node *out_result);
+
 #endif

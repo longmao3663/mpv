@@ -1,0 +1,176 @@
+/*
+ * This file is part of mpv (YU Player Core P1 worker extensions).
+ *
+ * mpv is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ */
+
+#ifndef MPV_PLAYER_YU_WORKER_H
+#define MPV_PLAYER_YU_WORKER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <mpv/client.h>
+
+#include "misc/bstr.h"
+
+#define YU_PROTOCOL_MAJOR 1
+#define YU_PROTOCOL_MINOR 0
+#define YU_IPC_MAX_LINE_BYTES 65536
+#define YU_IDEMPOTENCY_CAPACITY 512
+#define YU_WORKER_BUILD_ID "mpv-c183c06f14-p1"
+
+struct MPContext;
+struct MPOpts;
+struct m_property;
+
+enum yu_lifecycle {
+    YU_LIFECYCLE_STARTING = 0,
+    YU_LIFECYCLE_CONNECTING,
+    YU_LIFECYCLE_OPENING,
+    YU_LIFECYCLE_ACTIVE,
+    YU_LIFECYCLE_RECONFIGURING,
+    YU_LIFECYCLE_CLOSING,
+    YU_LIFECYCLE_RECOVERY_PENDING,
+    YU_LIFECYCLE_CLOSED,
+};
+
+struct yu_idempotency_entry {
+    bool used;
+    char session_id[96];
+    char operation_id[128];
+    char digest_hex[65];
+    char status[24];
+    char code[48];
+    char message[256];
+    uint64_t timeline_epoch;
+    uint64_t output_epoch;
+    uint64_t revision;
+    char *result_json; // talloc-allocated under session ctx
+};
+
+struct yu_pending_action {
+    char action_id[128];
+    char kind[64];
+    bool acked;
+    char outcome[24];
+    char error_code[48];
+    int64_t preference_revision;
+};
+
+struct yu_session_ctx {
+    struct MPContext *mpctx;
+    bool worker_mode;
+    int64_t controller_pid;
+    char session_id[96];
+
+    enum yu_lifecycle lifecycle;
+    bool handshake_done;
+    bool closing;
+    char close_reason[32];
+
+    uint64_t timeline_epoch;
+    uint64_t output_epoch;
+    uint64_t revision;
+    uint64_t audio_epoch;
+
+    int64_t business_revision;
+    int64_t preference_revision;
+    int64_t intent_revision;
+
+    char title[256];
+    char media_identity[256];
+    char source_kind[32];
+    char locale[32];
+    double resume_position_sec;
+    bool auto_play;
+
+    bool auto_match_source_frame_rate;
+    char dv_mode[32];
+    bool audio_passthrough;
+    char audio_output_device[128];
+    char decode_mode[32];
+
+    bool fullscreen_intent;
+    bool tv_led_preferred;
+    int64_t viewport_width_px;
+    int64_t viewport_height_px;
+    int64_t geometry_revision;
+    double dpi_scale;
+
+    double last_confirmed_position_sec;
+    char error_stage[64];
+    char error_code[64];
+
+    char last_op_id[128];
+    char last_op_status[24];
+    char last_op_code[48];
+
+    char recovery_phase[32];
+
+    struct yu_pending_action *pending_actions;
+    int num_pending_actions;
+
+    struct yu_idempotency_entry idempotency[YU_IDEMPOTENCY_CAPACITY];
+    size_t idempotency_next;
+};
+
+// Validation helpers
+bool yu_validate_session_id(const char *id);
+bool yu_validate_operation_id(const char *id);
+bool yu_validate_local_media_path(const char *path);
+const char *yu_lifecycle_name(enum yu_lifecycle lc);
+uint64_t yu_monotonic_us(void);
+
+// Session lifecycle
+bool yu_session_is_worker_opts(const struct MPOpts *opts);
+int yu_session_init(struct MPContext *mpctx);
+void yu_session_uninit(struct MPContext *mpctx);
+bool yu_session_is_active_worker(const struct MPContext *mpctx);
+bool yu_session_is_handshake_done(const struct MPContext *mpctx);
+bool yu_session_is_closing(const struct MPContext *mpctx);
+void yu_session_bump_revision(struct MPContext *mpctx);
+void yu_session_on_loadfile(struct MPContext *mpctx);
+void yu_session_on_seek(struct MPContext *mpctx);
+void yu_session_on_file_loaded(struct MPContext *mpctx);
+void yu_session_on_eof(struct MPContext *mpctx);
+
+// Idempotency helpers
+struct yu_idempotency_entry *yu_idempotency_find(struct yu_session_ctx *yu,
+                                                 const char *session_id,
+                                                 const char *operation_id);
+void yu_idempotency_record(struct yu_session_ctx *yu,
+                           const char *session_id,
+                           const char *operation_id,
+                           const char *digest_hex,
+                           const char *status,
+                           const char *code,
+                           const char *message,
+                           uint64_t timeline_epoch,
+                           uint64_t output_epoch,
+                           uint64_t revision,
+                           const struct mpv_node *result);
+char *yu_compute_canonical_digest(void *ta_ctx,
+                                  const char *action,
+                                  const struct mpv_node *payload);
+
+// Control command handler (executes under MPContext dispatch lock)
+int yu_control_execute(struct MPContext *mpctx,
+                       const struct mpv_node *req,
+                       struct mpv_node *out_result);
+
+// Snapshot builders (caller receives talloc-owned node in *out)
+void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out);
+void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *out);
+void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node *out);
+
+// mpv read-only properties
+int yu_property_session_state(void *ctx, struct m_property *prop, int action, void *arg);
+int yu_property_disc_state(void *ctx, struct m_property *prop, int action, void *arg);
+int yu_property_video_state(void *ctx, struct m_property *prop, int action, void *arg);
+int yu_property_output_state(void *ctx, struct m_property *prop, int action, void *arg);
+
+#endif

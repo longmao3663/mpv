@@ -415,6 +415,10 @@ typedef struct MPOpts {
     char *ipc_path;
     char *ipc_client;
 
+    bool yu_worker_mode;
+    int64_t yu_controller_pid;
+    char *yu_session_id;
+
     struct mp_resample_opts *resample_opts;
 
     struct ra_ctx_opts *ra_ctx_opts;

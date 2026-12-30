@@ -60,6 +60,7 @@
 
 #include "core.h"
 #include "command.h"
+#include "yu/yu_worker.h"
 
 // Called from the demuxer thread if a new packet is available, or other changes.
 static void wakeup_demux(void *pctx)
@@ -2069,6 +2070,7 @@ static void play_current_file(struct MPContext *mpctx)
     mpctx->playlist->playlist_completed = false;
     mpctx->playlist->playlist_started = true;
     mp_notify(mpctx, MPV_EVENT_FILE_LOADED, NULL);
+    yu_session_on_file_loaded(mpctx);
     update_screensaver_state(mpctx);
     clear_playlist_paths(mpctx);
 

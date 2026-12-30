@@ -48,6 +48,7 @@
 #include "sub/dec_sub.h"
 #include "sub/osd.h"
 #include "video/out/vo.h"
+#include "yu/yu_worker.h"
 
 // Wait until mp_wakeup_core() is called, since the last time
 // mp_wait_events() was called.
@@ -528,6 +529,7 @@ void execute_queued_seek(struct MPContext *mpctx)
         }
         mp_seek(mpctx, mpctx->seek);
         mpctx->seek = (struct seek_params){0};
+        yu_session_on_seek(mpctx);
     }
 }
 
