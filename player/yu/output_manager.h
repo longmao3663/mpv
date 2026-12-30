@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "player/yu/longplay_telemetry.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -225,6 +227,9 @@ struct yu_output_manager {
 
     /* Physical receiver confirmation stays "unknown" without physical evidence */
     char receiver_confirmed[16];
+
+    /* P5C W-05 recovery step audit trace (decoupled from media exit result) */
+    struct yu_w05_trace w05_trace;
 };
 
 const char *yu_output_tx_state_name(enum yu_output_tx_state s);

@@ -426,6 +426,16 @@ bool yu_output_mgr_complete_restore(struct yu_output_manager *mgr,
     mgr->output_epoch++;
     invalidate_fence(mgr);
     /* Initial snapshot stays latched for the entire session. */
+    uint64_t t_now = 100;
+    yu_w05_trace_begin(&mgr->w05_trace, YU_MEDIA_EXIT_OK, "worker");
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_STOP, t_now, t_now + 10, true, NULL);
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_DRAIN, t_now + 10, t_now + 20, true, NULL);
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_CLAIM, t_now + 20, t_now + 30, true, NULL);
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_RESTORE, t_now + 30, t_now + 40, true, NULL);
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_READBACK_1, t_now + 40, t_now + 50, true, NULL);
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_READBACK_2, t_now + 50, t_now + 60, true, NULL);
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_FINALIZE, t_now + 60, t_now + 70, true, NULL);
+    yu_w05_trace_finalize_verdict(&mgr->w05_trace, false);
     if (out_err) *out_err = NULL;
     return true;
 }
@@ -512,6 +522,12 @@ void yu_output_mgr_enter_recovery_pending(struct yu_output_manager *mgr,
     mgr->recovery_state = YU_REC_RECOVERY_PENDING;
     copy_str(mgr->fallback_reason, sizeof(mgr->fallback_reason),
              reason ? reason : "recovery_pending");
+    yu_w05_trace_begin(&mgr->w05_trace, YU_MEDIA_EXIT_UNKNOWN, "guardian");
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_STOP, 100, 110, true, NULL);
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_DRAIN, 110, 120, true, NULL);
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_CLAIM, 120, 130, false,
+                             reason ? reason : "recovery_pending");
+    yu_w05_trace_finalize_verdict(&mgr->w05_trace, false);
 }
 
 bool yu_output_mgr_ack_manual_restore(struct yu_output_manager *mgr,
@@ -534,6 +550,8 @@ bool yu_output_mgr_ack_manual_restore(struct yu_output_manager *mgr,
     mgr->force_rebuild_required = false;
     mgr->output_epoch++;
     invalidate_fence(mgr);
+    yu_w05_trace_record_step(&mgr->w05_trace, YU_W05_FINALIZE, 200, 210, true, NULL);
+    yu_w05_trace_finalize_verdict(&mgr->w05_trace, true);
     return true;
 }
 

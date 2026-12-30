@@ -224,6 +224,9 @@ int yu_session_init(struct MPContext *mpctx)
                        &initial_mode, yu->auto_match_source_frame_rate);
     yu->output_epoch = yu->output_mgr.output_epoch;
 
+    // P5C Longplay W-04 telemetry & W-05 decoupled recovery audit
+    yu_lp_init(&yu->longplay, yu->session_id, yu->audio_epoch);
+
     mpctx->yu_session = yu;
     yu_session_refresh_video_route(mpctx);
     yu_ui_mpv_init(mpctx);
@@ -340,6 +343,11 @@ void yu_session_refresh_audio_state(struct MPContext *mpctx, bool paused)
     yu_audio_evaluate_receipt(&yu->audio_intent, &plan, &yu->audio_endpoint,
                               &clk, paused, &yu->audio_retry_guard,
                               &yu->audio_receipt);
+    if (yu->audio_receipt.audio_epoch != yu->audio_epoch) {
+        yu_lp_record_audio_endpoint_rebuild(&yu->longplay,
+                                            yu->audio_receipt.audio_epoch,
+                                            0);
+    }
     yu->audio_epoch = yu->audio_receipt.audio_epoch;
 }
 
@@ -361,6 +369,7 @@ void yu_session_on_seek(struct MPContext *mpctx)
     struct yu_session_ctx *yu = mpctx->yu_session;
     yu->timeline_epoch++;
     yu_output_mgr_handle_clock_event(&yu->output_mgr, YU_CLK_SEEK, yu_monotonic_us() / 1000);
+    yu_lp_mark_seek(&yu->longplay);
     double pos = get_playback_time(mpctx);
     if (pos != MP_NOPTS_VALUE && pos >= 0)
         yu->last_confirmed_position_sec = pos;
@@ -385,7 +394,9 @@ void yu_session_on_eof(struct MPContext *mpctx)
     if (!mpctx || !mpctx->yu_session)
         return;
     struct yu_session_ctx *yu = mpctx->yu_session;
-    yu_output_mgr_handle_clock_event(&yu->output_mgr, YU_CLK_EOF, yu_monotonic_us() / 1000);
+    uint64_t now_us = yu_monotonic_us();
+    yu_output_mgr_handle_clock_event(&yu->output_mgr, YU_CLK_EOF, now_us / 1000);
+    yu_lp_mark_eof(&yu->longplay, now_us);
     double pos = get_playback_time(mpctx);
     if (pos != MP_NOPTS_VALUE && pos >= 0)
         yu->last_confirmed_position_sec = pos;

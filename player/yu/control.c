@@ -46,6 +46,7 @@ static const char *const kSupportedCaps[] = {
     "dv_video_state_v1",
     "cinema_audio_v1",
     "display_output_v1",
+    "longplay_telemetry_v1",
     NULL
 };
 
@@ -1711,7 +1712,12 @@ static int handle_output_sim_event(struct MPContext *mpctx,
         "width", "height", "refresh_num", "refresh_den", "hdr",
         "lease_id", "lease_seq", "picture_id", "source_pts_us",
         "swapchain_id", "present_hr", "metadata_commit_ok",
-        "operator", NULL
+        "operator",
+        "frame_count", "base_pts_ms", "av_delta_ms", "segment_index",
+        "post_seek", "audio_deadline_error", "dropped", "repeated",
+        "audio_underrun", "no_clock", "anchor_recovery_us",
+        "media_exit_outcome", "fail_step", "failure_reason", "recovery_owner",
+        NULL
     };
     char bad_key[128] = {0};
     if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
@@ -1841,10 +1847,87 @@ static int handle_output_sim_event(struct MPContext *mpctx,
         ok = yu_output_mgr_ack_manual_restore(m, op_name ? op_name : "qa-operator",
                                               &m->initial_snapshot);
         note = ok ? "manual_restore_acked" : "manual_restore_rejected";
+    } else if (strcmp(ev, "telemetry_sim_frames") == 0) {
+        int64_t count = 1, seg = (int64_t)m->source_segment;
+        double base_pts = 0.0, av_delta = 2.0;
+        bool post_seek = false, dl_err = false, dropped = false;
+        bool repeated = false, underrun = false, no_clock = false;
+        get_int_field(payload, "frame_count", &count);
+        get_int_field(payload, "segment_index", &seg);
+        get_double_field(payload, "base_pts_ms", &base_pts);
+        get_double_field(payload, "av_delta_ms", &av_delta);
+        get_bool_field(payload, "post_seek", &post_seek);
+        get_bool_field(payload, "audio_deadline_error", &dl_err);
+        get_bool_field(payload, "dropped", &dropped);
+        get_bool_field(payload, "repeated", &repeated);
+        get_bool_field(payload, "audio_underrun", &underrun);
+        get_bool_field(payload, "no_clock", &no_clock);
+        if (count < 1) count = 1;
+        if (count > 20000) count = 20000;
+        double step_ms = 1001.0 / 24.0;
+        for (int64_t i = 0; i < count; i++) {
+            struct yu_lp_frame_sample s = {
+                .title_pts_ms = base_pts + (double)i * step_ms,
+                .has_audio_clock = !no_clock,
+                .playing_audio_pts_ms = base_pts + (double)i * step_ms - av_delta,
+                .av_delta_ms = av_delta,
+                .decode_queue_depth = 4,
+                .io_wait_us = 600,
+                .reconstruct_us = 4200,
+                .gpu_fence_us = 1500,
+                .present_us = 900,
+                .late_us = (dropped ? 50000U : 0U),
+                .segment_index = (uint64_t)(seg > 0 ? seg : 1),
+                .post_seek = post_seek,
+                .audio_epoch = yu->audio_epoch,
+                .audio_deadline_error = dl_err && (i == count - 1),
+                .dropped = dropped && (i == count - 1),
+                .repeated = repeated && (i == count - 1),
+                .audio_underrun = underrun && (i == count - 1),
+            };
+            yu_lp_record_frame(&yu->longplay, &s);
+        }
+        ok = true;
+        note = "telemetry_frames_recorded";
+    } else if (strcmp(ev, "telemetry_audio_rebuild") == 0) {
+        int64_t rec_us = 18500;
+        get_int_field(payload, "anchor_recovery_us", &rec_us);
+        yu->audio_epoch++;
+        yu_lp_record_audio_endpoint_rebuild(&yu->longplay, yu->audio_epoch,
+                                            rec_us > 0 ? (uint64_t)rec_us : 0);
+        ok = true;
+        note = "telemetry_audio_rebuilt";
+    } else if (strcmp(ev, "telemetry_reopen") == 0) {
+        yu->audio_epoch++;
+        yu_lp_prepare_reopen(&yu->longplay, yu->audio_epoch);
+        yu->timeline_epoch++;
+        ok = true;
+        note = yu->longplay.reopen_clean ? "telemetry_reopen_clean" : "telemetry_reopen_dirty";
+    } else if (strcmp(ev, "telemetry_w05_trace") == 0) {
+        const char *m_out = get_str_field(payload, "media_exit_outcome");
+        const char *fail_step = get_str_field(payload, "fail_step");
+        const char *fail_reason = get_str_field(payload, "failure_reason");
+        const char *owner = get_str_field(payload, "recovery_owner");
+        enum yu_media_exit_outcome mo = yu_parse_media_exit_outcome(m_out ? m_out : "ok");
+        yu_w05_trace_begin(&yu->longplay.w05, mo, owner ? owner : "worker");
+        uint64_t base_us = yu_monotonic_us();
+        for (int i = 0; i < YU_W05_STEP_COUNT; i++) {
+            const char *sn = yu_w05_step_name((enum yu_w05_step)i);
+            bool step_ok = !(fail_step && fail_step[0] && strcmp(fail_step, sn) == 0);
+            yu_w05_trace_record_step(&yu->longplay.w05, (enum yu_w05_step)i,
+                                     base_us + (uint64_t)i * 100,
+                                     base_us + (uint64_t)i * 100 + 80,
+                                     step_ok, step_ok ? NULL : (fail_reason ? fail_reason : "sim_fail"));
+        }
+        yu_w05_trace_finalize_verdict(&yu->longplay.w05, false);
+        ok = true;
+        note = yu_desktop_recovery_verdict_name(yu->longplay.w05.desktop_recovery_verdict);
     } else {
         ok = yu_output_mgr_inject_sim_event(m, ev, now_ms, &note);
     }
 
+    if (strcmp(ev, "eof") == 0 && ok)
+        yu_lp_mark_eof(&yu->longplay, yu_monotonic_us());
     yu->output_epoch = m->output_epoch;
     if (m->tx_state == YU_OUT_RECOVERY_PENDING) {
         yu->lifecycle = YU_LIFECYCLE_RECOVERY_PENDING;
@@ -1873,6 +1956,32 @@ static int handle_output_sim_event(struct MPContext *mpctx,
                      ok, ok ? "completed" : "rejected",
                      ok ? "OK" : "ERR_INVALID_REQUEST",
                      note ? note : "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_get_longplay_telemetry(struct MPContext *mpctx,
+                                         const char *session_id,
+                                         const char *operation_id,
+                                         const struct mpv_node *payload,
+                                         struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    bool include_frames = true;
+    int64_t max_frames = YU_LP_RING_CAPACITY;
+    if (payload && payload->format == MPV_FORMAT_NODE_MAP) {
+        get_bool_field(payload, "include_frames", &include_frames);
+        get_int_field(payload, "max_frames", &max_frames);
+        if (max_frames < 0) max_frames = 0;
+        if (max_frames > YU_LP_RING_CAPACITY) max_frames = YU_LP_RING_CAPACITY;
+    }
+
+    struct mpv_node res = {0};
+    yu_build_longplay_telemetry_node(mpctx, include_frames, (size_t)max_frames, &res);
+    init_envelope(out_result, true, "completed", "OK", "",
+                  session_id, operation_id,
+                  yu->timeline_epoch, yu->output_epoch, yu->revision,
+                  false, &res);
     talloc_free(res.u.list);
     return MPV_ERROR_SUCCESS;
 }
@@ -1922,7 +2031,8 @@ int yu_control_execute(struct MPContext *mpctx,
     bool is_read_only = (strcmp(action, "get-snapshot") == 0 ||
                          strcmp(action, "get-semantics") == 0 ||
                          strcmp(action, "disc-list-titles") == 0 ||
-                         strcmp(action, "get-video-param-catalog") == 0);
+                         strcmp(action, "get-video-param-catalog") == 0 ||
+                         strcmp(action, "get-longplay-telemetry") == 0);
     bool is_handshake = (strcmp(action, "handshake") == 0);
     bool is_begin_close = (strcmp(action, "begin-close") == 0);
 
@@ -2020,6 +2130,8 @@ int yu_control_execute(struct MPContext *mpctx,
         rc = handle_submit_rate_plan(mpctx, session_id, operation_id, digest, payload, out_result);
     } else if (strcmp(action, "output-sim-event") == 0) {
         rc = handle_output_sim_event(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "get-longplay-telemetry") == 0) {
+        rc = handle_get_longplay_telemetry(mpctx, session_id, operation_id, payload, out_result);
     } else if (is_read_only) {
         rc = handle_get_snapshot(mpctx, session_id, operation_id, payload, out_result);
     } else if (strcmp(action, "set-business-data") == 0) {

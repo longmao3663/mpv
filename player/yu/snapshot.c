@@ -82,7 +82,8 @@ void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out)
     const char *cap_names[] = {
         "session_state_v1", "json_ipc_whitelist_v1", "pid_auth_v1",
         "guardian_mock_v1", "native_ui_4k_v1", "disc_nav_v1",
-        "dv_video_state_v1", "cinema_audio_v1", "display_output_v1", NULL
+        "dv_video_state_v1", "cinema_audio_v1", "display_output_v1",
+        "longplay_telemetry_v1", NULL
     };
     for (int i = 0; cap_names[i]; i++) {
         struct mpv_node *el = node_array_add(caps, MPV_FORMAT_NONE);
@@ -387,6 +388,161 @@ void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *o
     struct yu_session_ctx *yu = mpctx ? mpctx->yu_session : NULL;
     add_common_header(out, yu, false);
     node_map_add_string(out, "reason", "not_implemented_in_phase_p1");
+}
+
+static void add_lp_bucket_map(struct mpv_node *parent, const char *key,
+                              const struct yu_lp_bucket_stats *b)
+{
+    struct mpv_node *m = node_map_add(parent, key, MPV_FORMAT_NODE_MAP);
+    node_map_add_int64(m, "frames", (int64_t)b->frames);
+    node_map_add_int64(m, "dropped_frames", (int64_t)b->dropped_frames);
+    node_map_add_int64(m, "audio_deadline_errors", (int64_t)b->audio_deadline_errors);
+    node_map_add_double(m, "max_abs_av_delta_ms", b->max_abs_av_delta_ms);
+    node_map_add_double(m, "over_40ms_duration_ms", b->over_40ms_duration_ms);
+}
+
+static void add_w05_trace_map(struct mpv_node *parent, const struct yu_w05_trace *t)
+{
+    struct mpv_node *tm = node_map_add(parent, "w05_trace", MPV_FORMAT_NODE_MAP);
+    node_map_add_flag(tm, "active", t->active);
+    node_map_add_string(tm, "media_exit_outcome",
+                        yu_media_exit_outcome_name(t->media_exit_outcome));
+    node_map_add_string(tm, "desktop_recovery_verdict",
+                        yu_desktop_recovery_verdict_name(t->desktop_recovery_verdict));
+    node_map_add_string(tm, "recovery_owner",
+                        t->recovery_owner[0] ? t->recovery_owner : "none");
+    struct mpv_node *steps = node_map_add(tm, "steps", MPV_FORMAT_NODE_ARRAY);
+    for (int i = 0; i < YU_W05_STEP_COUNT; i++) {
+        const struct yu_w05_step_record *rec = &t->steps[i];
+        struct mpv_node *sm = node_array_add(steps, MPV_FORMAT_NODE_MAP);
+        node_map_add_string(sm, "step", yu_w05_step_name((enum yu_w05_step)i));
+        node_map_add_int64(sm, "start_monotonic_us", (int64_t)rec->start_monotonic_us);
+        node_map_add_int64(sm, "end_monotonic_us", (int64_t)rec->end_monotonic_us);
+        node_map_add_flag(sm, "ok", rec->recorded && rec->ok);
+        if (rec->failure_reason[0])
+            node_map_add_string(sm, "failure_reason", rec->failure_reason);
+        else
+            add_null_field(sm, "failure_reason");
+    }
+}
+
+void yu_build_longplay_telemetry_node(struct MPContext *mpctx,
+                                      bool include_frames,
+                                      size_t max_frames,
+                                      struct mpv_node *out)
+{
+    struct yu_session_ctx *yu = mpctx ? mpctx->yu_session : NULL;
+    node_init(out, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_int64(out, "schema", 1);
+    node_map_add_string(out, "session_id", yu ? yu->session_id : "");
+    if (!yu) {
+        add_null_field(out, "av_delta_p50_ms");
+        add_null_field(out, "av_delta_p95_ms");
+        add_null_field(out, "av_delta_p99_ms");
+        return;
+    }
+
+    const struct yu_longplay_telemetry *lp = &yu->longplay;
+    node_map_add_int64(out, "play_run_index", (int64_t)lp->play_run_index);
+    node_map_add_int64(out, "ring_capacity", YU_LP_RING_CAPACITY);
+    node_map_add_int64(out, "ring_count", (int64_t)lp->ring_count);
+    node_map_add_int64(out, "total_frames", (int64_t)lp->total_frames);
+    node_map_add_int64(out, "dropped_frames", (int64_t)lp->dropped_frames);
+    node_map_add_int64(out, "repeated_frames", (int64_t)lp->repeated_frames);
+    node_map_add_int64(out, "audio_underrun_count", (int64_t)lp->audio_underrun_count);
+    node_map_add_int64(out, "audio_deadline_errors", (int64_t)lp->audio_deadline_errors);
+    node_map_add_int64(out, "unrecoverable_drift_count", (int64_t)lp->unrecoverable_drift_count);
+    node_map_add_int64(out, "w04_checkpoint_frame", YU_LP_W04_CHECKPOINT_FRAME);
+    node_map_add_flag(out, "passed_w04_8660_checkpoint", lp->passed_w04_8660_checkpoint);
+    node_map_add_flag(out, "w04_clean", lp->w04_clean);
+    node_map_add_flag(out, "tolerance_relaxed", lp->tolerance_relaxed);
+    node_map_add_double(out, "max_allowed_av_delta_ms", lp->max_allowed_av_delta_ms);
+    node_map_add_double(out, "audio_deadline_budget_ms", lp->audio_deadline_budget_ms);
+
+    node_map_add_int64(out, "av_delta_samples", (int64_t)lp->av_delta_samples);
+    if (lp->av_delta_samples > 0) {
+        node_map_add_double(out, "av_delta_p50_ms", yu_lp_hist_percentile(&lp->av_delta_hist, 0.50));
+        node_map_add_double(out, "av_delta_p95_ms", yu_lp_hist_percentile(&lp->av_delta_hist, 0.95));
+        node_map_add_double(out, "av_delta_p99_ms", yu_lp_hist_percentile(&lp->av_delta_hist, 0.99));
+    } else {
+        add_null_field(out, "av_delta_p50_ms");
+        add_null_field(out, "av_delta_p95_ms");
+        add_null_field(out, "av_delta_p99_ms");
+    }
+    node_map_add_double(out, "max_abs_av_delta_ms", lp->max_abs_av_delta_ms);
+    node_map_add_int64(out, "over_40ms_frames", (int64_t)lp->over_40ms_frames);
+    node_map_add_double(out, "over_40ms_duration_ms", lp->over_40ms_duration_ms);
+
+    add_lp_bucket_map(out, "pre_seek", &lp->pre_seek);
+    add_lp_bucket_map(out, "post_seek", &lp->post_seek);
+
+    struct mpv_node *segs = node_map_add(out, "segments", MPV_FORMAT_NODE_ARRAY);
+    for (size_t i = 0; i < lp->segment_count; i++) {
+        if (!lp->segments[i].used)
+            continue;
+        struct mpv_node *sm = node_array_add(segs, MPV_FORMAT_NODE_MAP);
+        node_map_add_int64(sm, "segment_index", (int64_t)lp->segments[i].segment_index);
+        node_map_add_int64(sm, "frames", (int64_t)lp->segments[i].stats.frames);
+        node_map_add_int64(sm, "dropped_frames", (int64_t)lp->segments[i].stats.dropped_frames);
+        node_map_add_int64(sm, "audio_deadline_errors",
+                           (int64_t)lp->segments[i].stats.audio_deadline_errors);
+        node_map_add_double(sm, "max_abs_av_delta_ms",
+                            lp->segments[i].stats.max_abs_av_delta_ms);
+        node_map_add_double(sm, "over_40ms_duration_ms",
+                            lp->segments[i].stats.over_40ms_duration_ms);
+    }
+
+    struct mpv_node *ts = node_map_add(out, "timing_stats", MPV_FORMAT_NODE_MAP);
+    node_map_add_double(ts, "io_wait_p95_us", yu_lp_hist_percentile(&lp->io_wait_hist, 0.95));
+    node_map_add_double(ts, "reconstruct_p95_us", yu_lp_hist_percentile(&lp->reconstruct_hist, 0.95));
+    node_map_add_double(ts, "gpu_fence_p95_us", yu_lp_hist_percentile(&lp->gpu_fence_hist, 0.95));
+    node_map_add_double(ts, "present_p95_us", yu_lp_hist_percentile(&lp->present_hist, 0.95));
+    node_map_add_int64(ts, "late_max_us", (int64_t)lp->late_max_us);
+
+    node_map_add_int64(out, "audio_epoch", (int64_t)lp->audio_epoch);
+    node_map_add_int64(out, "audio_endpoint_rebuild_count",
+                       (int64_t)lp->audio_endpoint_rebuild_count);
+    node_map_add_int64(out, "last_anchor_recovery_us", (int64_t)lp->last_anchor_recovery_us);
+    node_map_add_int64(out, "max_anchor_recovery_us", (int64_t)lp->max_anchor_recovery_us);
+    node_map_add_flag(out, "eof_reached", lp->eof_reached);
+    node_map_add_int64(out, "reopen_count", (int64_t)lp->reopen_count);
+    node_map_add_flag(out, "reopen_clean", lp->reopen_clean);
+
+    const struct yu_w05_trace *trace = lp->w05.active ? &lp->w05 : &yu->output_mgr.w05_trace;
+    add_w05_trace_map(out, trace);
+
+    struct mpv_node *frames = node_map_add(out, "frames", MPV_FORMAT_NODE_ARRAY);
+    if (include_frames && max_frames > 0 && lp->ring_count > 0) {
+        size_t cap = max_frames < YU_LP_RING_CAPACITY ? max_frames : YU_LP_RING_CAPACITY;
+        struct yu_lp_frame_sample tmp[YU_LP_RING_CAPACITY];
+        size_t n = yu_lp_copy_recent_frames(lp, tmp, cap);
+        for (size_t i = 0; i < n; i++) {
+            const struct yu_lp_frame_sample *f = &tmp[i];
+            struct mpv_node *fm = node_array_add(frames, MPV_FORMAT_NODE_MAP);
+            node_map_add_int64(fm, "frame_index", (int64_t)f->frame_index);
+            node_map_add_double(fm, "title_pts_ms", f->title_pts_ms);
+            if (f->has_audio_clock) {
+                node_map_add_double(fm, "playing_audio_pts_ms", f->playing_audio_pts_ms);
+                node_map_add_double(fm, "av_delta_ms", f->av_delta_ms);
+            } else {
+                add_null_field(fm, "playing_audio_pts_ms");
+                add_null_field(fm, "av_delta_ms");
+            }
+            node_map_add_int64(fm, "decode_queue_depth", f->decode_queue_depth);
+            node_map_add_int64(fm, "io_wait_us", f->io_wait_us);
+            node_map_add_int64(fm, "reconstruct_us", f->reconstruct_us);
+            node_map_add_int64(fm, "gpu_fence_us", f->gpu_fence_us);
+            node_map_add_int64(fm, "present_us", f->present_us);
+            node_map_add_int64(fm, "late_us", f->late_us);
+            node_map_add_int64(fm, "segment_index", (int64_t)f->segment_index);
+            node_map_add_flag(fm, "post_seek", f->post_seek);
+            node_map_add_int64(fm, "audio_epoch", (int64_t)f->audio_epoch);
+            node_map_add_flag(fm, "audio_deadline_error", f->audio_deadline_error);
+            node_map_add_flag(fm, "dropped", f->dropped);
+            node_map_add_flag(fm, "repeated", f->repeated);
+            node_map_add_flag(fm, "audio_underrun", f->audio_underrun);
+        }
+    }
 }
 
 void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node *out)
