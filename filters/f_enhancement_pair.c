@@ -16,6 +16,7 @@
  */
 
 #include <libavutil/buffer.h>
+#include <libavutil/frame.h>
 
 #include "common/common.h"
 #include "common/msg.h"
@@ -24,13 +25,14 @@
 #include "f_enhancement_pair.h"
 #include "dovi_pair_identity.h"
 #include "filter_internal.h"
+#include "video/dv_core/identity.h"
 #include "video/mp_image.h"
 #include "osdep/threads.h"
 #include "osdep/timer.h"
 
-// Number of frames hold for matching.
+// Number of frames held for matching.
 #define QUEUE_MAX MP_ENHANCEMENT_PAIR_QUEUE_MAX
-// Full BL queue does not imply EL absence: decoders run asynchronously.
+// Initial wait budget for the first unmatched BL (also covers 1-7 frame short tails).
 #define EL_QUEUE_WAIT_SEC 0.5
 
 struct priv {
@@ -46,14 +48,21 @@ struct priv {
     bool bl_eof;
     bool el_eof;
 
-    // One passive wakeup timer, armed only when BL backpressure would
-    // otherwise force an unmatched frame. Rearm only after a match or reset.
+    // DV Core 4-step DV-03 queue controller & shadow divergence stats.
+    struct dv_pair_queue_ctrl qctrl;
+    struct dv_shadow_state shadow;
+    enum dv_pair_mode pair_mode;
+    bool poc_whitelisted;
+    uint64_t current_epoch;
+
+    // Single lock-protected wakeup timer thread.
     mp_mutex wait_lock;
     mp_cond wait_cond;
     mp_thread wait_thread;
     bool wait_initialized, wait_thread_valid, wait_stop;
-    enum dovi_pair_wait_budget wait_budget;
+    bool wait_expired;
     int64_t wait_deadline;
+    uint64_t wait_gen;
 };
 
 static MP_THREAD_VOID pair_wait_thread(void *ptr)
@@ -66,13 +75,16 @@ static MP_THREAD_VOID pair_wait_thread(void *ptr)
             mp_cond_wait(&p->wait_cond, &p->wait_lock);
             continue;
         }
-        if (mp_time_ns() < p->wait_deadline) {
-            mp_cond_timedwait_until(&p->wait_cond, &p->wait_lock,
-                                    p->wait_deadline);
+        int64_t deadline = p->wait_deadline;
+        uint64_t gen = p->wait_gen;
+        if (mp_time_ns() < deadline) {
+            mp_cond_timedwait_until(&p->wait_cond, &p->wait_lock, deadline);
             continue;
         }
+        if (p->wait_gen != gen || p->wait_stop)
+            continue;
         p->wait_deadline = 0;
-        dovi_pair_wait_timeout(&p->wait_budget);
+        p->wait_expired = true;
         mp_mutex_unlock(&p->wait_lock);
         mp_filter_wakeup(f);
         mp_mutex_lock(&p->wait_lock);
@@ -81,49 +93,74 @@ static MP_THREAD_VOID pair_wait_thread(void *ptr)
     MP_THREAD_RETURN();
 }
 
-static void recover_wait_budget(struct priv *p)
+static void timer_reset(struct priv *p)
 {
     if (!p->wait_thread_valid)
         return;
     mp_mutex_lock(&p->wait_lock);
+    p->wait_gen++;
     p->wait_deadline = 0;
-    dovi_pair_wait_recover(&p->wait_budget);
+    p->wait_expired = false;
     mp_cond_signal(&p->wait_cond);
     mp_mutex_unlock(&p->wait_lock);
 }
 
-static bool wait_for_el_expired(struct priv *p)
+static void timer_arm(struct priv *p)
 {
     if (!p->wait_thread_valid)
-        return true;
+        return;
     mp_mutex_lock(&p->wait_lock);
-    bool expired = p->wait_budget == DOVI_WAIT_EXHAUSTED;
-    if (dovi_pair_wait_arm(&p->wait_budget)) {
+    if (!p->wait_deadline && !p->wait_expired) {
         p->wait_deadline = mp_time_ns_add(mp_time_ns(), EL_QUEUE_WAIT_SEC);
         mp_cond_signal(&p->wait_cond);
     }
     mp_mutex_unlock(&p->wait_lock);
+}
+
+static bool timer_take_expired(struct priv *p)
+{
+    if (!p->wait_thread_valid)
+        return true;
+    mp_mutex_lock(&p->wait_lock);
+    bool expired = p->wait_expired;
+    mp_mutex_unlock(&p->wait_lock);
     return expired;
 }
 
-static struct dovi_pair_identity image_identity(struct mp_image *img)
+static struct dv_frame_identity build_frame_id(const struct mp_image *img,
+                                               enum dv_layer_role fallback_role)
 {
-    return (struct dovi_pair_identity) {
-        .au = img->dovi_au_id,
-        .pts = img->dovi_pair_pts,
-        .split_au = img->dovi_split_au,
-        .pts_valid = img->dovi_pair_pts_valid,
-        .corrupt = img->dovi_pair_corrupt,
+    if (img->dv_id_valid) {
+        struct dv_frame_identity id = img->dv_id;
+        if (id.layer_role == DV_LAYER_UNKNOWN)
+            id.layer_role = (uint8_t)fallback_role;
+        if (img->dovi_pair_corrupt)
+            id.flags |= DV_ID_CORRUPT;
+        return id;
+    }
+    struct dv_frame_identity id = {
+        .session_id = 1,
+        .timeline_epoch = 1,
+        .source_segment = 1,
+        .stream_group_revision = 0,
+        .decode_gen = 1,
+        .au_id = img->dovi_au_id,
+        .raw_pts = DV_RAW_PTS_INVALID,
+        .pts_sec = img->dovi_pair_pts,
+        .layer_role = (uint8_t)fallback_role,
+        .flags = DV_ID_VALID,
     };
+    if (img->dovi_split_au)
+        id.flags |= DV_ID_SPLIT_AU;
+    if (img->dovi_el_expected)
+        id.flags |= DV_ID_EL_EXPECTED;
+    if (img->dovi_pair_pts_valid)
+        id.flags |= DV_ID_PTS_VALID;
+    if (img->dovi_pair_corrupt)
+        id.flags |= DV_ID_CORRUPT;
+    return id;
 }
 
-static bool matches(struct mp_image *bl, struct mp_image *el)
-{
-    return dovi_pair_matches(image_identity(bl), image_identity(el));
-}
-
-// Pull available frames from `pin` into `queue` until either no data is
-// ready or the queue is full. Sets *eof if the upstream signaled EOF.
 static void drain_pin(struct mp_filter *f, struct mp_pin *pin,
                       struct mp_image ***queue, int *num, bool *eof)
 {
@@ -167,24 +204,55 @@ static struct mp_image *take_head(struct mp_image ***queue, int *num)
     return img;
 }
 
-// Downstream code expects the DV RPU and the related color/repr/HDR fields on
-// the BL frame. In dual-track sources these are carried on the EL stream, so
-// mirror them onto the BL here. This keeps DV bookkeeping local.
-static void inherit_dovi_from_el(struct mp_image *bl, struct mp_image *el)
+static void drain_all_el(struct priv *p)
 {
-    if (bl->params.no_dovi || bl->dovi || !el->dovi)
+    while (p->num_el_pending)
+        pop_head(&p->el_pending, &p->num_el_pending);
+}
+
+static struct AVBufferRef *find_av_dovi_meta(const struct mp_image *img)
+{
+    if (!img)
+        return NULL;
+    for (int i = 0; i < img->num_ff_side_data; i++) {
+        if (img->ff_side_data[i].type == AV_FRAME_DATA_DOVI_METADATA)
+            return img->ff_side_data[i].buf;
+    }
+    return NULL;
+}
+
+static void retain_dovi_side_data_from_el(struct mp_image *bl, const struct mp_image *el)
+{
+    if (!bl || !el || bl->params.no_dovi)
         return;
-    bl->dovi = av_buffer_ref(el->dovi);
-    if (!bl->dovi)
-        return;
-    bl->params.repr.dovi = (void *)bl->dovi->data;
-    bl->params.repr.sys = el->params.repr.sys;
-    bl->params.color.primaries = el->params.color.primaries;
-    bl->params.color.transfer = el->params.color.transfer;
-    bl->params.color.hdr.min_luma = el->params.color.hdr.min_luma;
-    bl->params.color.hdr.max_luma = el->params.color.hdr.max_luma;
-    bl->params.color.hdr.max_pq_y = el->params.color.hdr.max_pq_y;
-    bl->params.color.hdr.avg_pq_y = el->params.color.hdr.avg_pq_y;
+    if (!bl->dovi && el->dovi) {
+        bl->dovi = av_buffer_ref(el->dovi);
+        if (bl->dovi) {
+            bl->params.repr.dovi = (void *)bl->dovi->data;
+            bl->params.repr.sys = el->params.repr.sys;
+            bl->params.color.primaries = el->params.color.primaries;
+            bl->params.color.transfer = el->params.color.transfer;
+            bl->params.color.hdr.min_luma = el->params.color.hdr.min_luma;
+            bl->params.color.hdr.max_luma = el->params.color.hdr.max_luma;
+            bl->params.color.hdr.max_pq_y = el->params.color.hdr.max_pq_y;
+            bl->params.color.hdr.avg_pq_y = el->params.color.hdr.avg_pq_y;
+        }
+    }
+    if (!bl->dovi_raw_rpu && el->dovi_raw_rpu)
+        bl->dovi_raw_rpu = av_buffer_ref(el->dovi_raw_rpu);
+
+    /* Ensure original AVDOVIMetadata stays accessible even when EL pixels are dropped (MEL). */
+    struct AVBufferRef *el_meta = find_av_dovi_meta(el);
+    if (el_meta && !find_av_dovi_meta(bl)) {
+        AVBufferRef *dup = av_buffer_ref(el_meta);
+        if (dup) {
+            struct mp_ff_side_data mpsd = {
+                .type = AV_FRAME_DATA_DOVI_METADATA,
+                .buf = dup,
+            };
+            MP_TARRAY_APPEND(NULL, bl->ff_side_data, bl->num_ff_side_data, mpsd);
+        }
+    }
 }
 
 static void pair_process(struct mp_filter *f)
@@ -197,96 +265,146 @@ static void pair_process(struct mp_filter *f)
     drain_pin(f, p->el_in, &p->el_pending, &p->num_el_pending, &p->el_eof);
 
     while (mp_pin_in_needs_data(out)) {
-        if (p->num_bl_pending == 0) {
-            if (p->bl_eof) {
-                while (p->num_el_pending)
-                    pop_head(&p->el_pending, &p->num_el_pending);
-                mp_pin_in_write(out, MP_EOF_FRAME);
-            }
-            return;
-        }
+        struct dv_frame_identity bl_ids[QUEUE_MAX];
+        struct dv_frame_identity el_ids[QUEUE_MAX];
+        for (int i = 0; i < p->num_bl_pending; i++)
+            bl_ids[i] = build_frame_id(p->bl_pending[i], DV_LAYER_BL);
+        for (int i = 0; i < p->num_el_pending; i++)
+            el_ids[i] = build_frame_id(p->el_pending[i], DV_LAYER_EL);
 
-        struct mp_image *bl = p->bl_pending[0];
-        // Search by exact AU identity (split stream) or valid decoded PTS
-        // (separate tracks). AU numbers are in decode order, not display order:
-        // never use numeric AU order to discard frames when B frames reorder.
-        int match = -1;
-        int num_matches = 0;
-        for (int i = 0; i < p->num_el_pending; i++) {
-            if (matches(bl, p->el_pending[i])) {
-                match = i;
-                num_matches++;
+        bool el_possible = !p->el_eof;
+        bool expired = timer_take_expired(p);
+        struct dv_queue_action act = dv_pair_queue_step(
+            &p->qctrl, p->pair_mode, p->poc_whitelisted, NULL,
+            bl_ids, p->num_bl_pending, el_ids, p->num_el_pending,
+            p->bl_eof, p->el_eof, true, el_possible, expired,
+            p->current_epoch, true);
+
+        if (act.reset_timer)
+            timer_reset(p);
+        if (act.arm_timer)
+            timer_arm(p);
+
+        switch (act.kind) {
+        case DV_QACT_EOF:
+            if (act.drain_el)
+                drain_all_el(p);
+            mp_pin_in_write(out, MP_EOF_FRAME);
+            return;
+
+        case DV_QACT_NEED_INPUT:
+        case DV_QACT_WAIT:
+            return;
+
+        case DV_QACT_DROP_BL:
+            pop_head(&p->bl_pending, &p->num_bl_pending);
+            break;
+
+        case DV_QACT_DROP_EL:
+            if (act.el_index >= 0 && act.el_index < p->num_el_pending) {
+                talloc_free(p->el_pending[act.el_index]);
+                MP_TARRAY_REMOVE_AT(p->el_pending, p->num_el_pending, act.el_index);
             }
-        }
-        if (num_matches == 1) {
-            // Avoid known ambiguous duplicate timestamp/AU matches.
-            for (int i = 1; i < p->num_bl_pending; i++)
-                if (matches(p->bl_pending[i], p->el_pending[match]))
-                    num_matches++;
-        }
-        if (num_matches == 1) {
-            recover_wait_budget(p);
-            struct mp_image *el = p->el_pending[match];
-            MP_TARRAY_REMOVE_AT(p->el_pending, p->num_el_pending, match);
-            take_head(&p->bl_pending, &p->num_bl_pending);
-            MP_VERBOSE(f, "associated BL/EL au=%" PRIu64 "/%" PRIu64 " pts=%.6f/%.6f\n",
-                       bl->dovi_au_id, el->dovi_au_id, bl->pts, el->pts);
-            inherit_dovi_from_el(bl, el);
-            if (bl->params.no_enhancement_layer) {
-                talloc_free(el);
-            } else {
+            break;
+
+        case DV_QACT_MATCH: {
+            struct mp_image *el = p->el_pending[act.el_index];
+            MP_TARRAY_REMOVE_AT(p->el_pending, p->num_el_pending, act.el_index);
+            struct mp_image *bl = take_head(&p->bl_pending, &p->num_bl_pending);
+            struct dv_frame_identity bl_id = build_frame_id(bl, DV_LAYER_BL);
+            struct dv_frame_identity el_id = build_frame_id(el, DV_LAYER_EL);
+            struct dv_pair_decision decision = dv_pair_decide(
+                p->pair_mode, p->poc_whitelisted, NULL, &bl_id, &el_id, &p->shadow);
+
+            struct AVBufferRef *bl_meta = find_av_dovi_meta(bl);
+            struct AVBufferRef *el_meta = find_av_dovi_meta(el);
+            struct dv_rpu_layer_input bl_rpu = {
+                .raw_rpu_present = !!bl->dovi_raw_rpu,
+                .raw_rpu_size = bl->dovi_raw_rpu ? bl->dovi_raw_rpu->size : 0,
+                .parsed_meta = bl_meta ? bl_meta->data : NULL,
+                .parsed_meta_size = bl_meta ? bl_meta->size : 0,
+                .frame_healthy = !bl->dovi_pair_corrupt,
+            };
+            struct dv_rpu_layer_input el_rpu = {
+                .raw_rpu_present = !!el->dovi_raw_rpu,
+                .raw_rpu_size = el->dovi_raw_rpu ? el->dovi_raw_rpu->size : 0,
+                .parsed_meta = el_meta ? el_meta->data : NULL,
+                .parsed_meta_size = el_meta ? el_meta->size : 0,
+                .frame_healthy = !el->dovi_pair_corrupt,
+            };
+            bool drop_el_pixels = bl->params.no_enhancement_layer;
+            struct dv_rpu_evidence rpu = dv_metadata_resolve(
+                &bl_rpu, &el_rpu, decision.paired, drop_el_pixels);
+
+            if (rpu.conflict) {
+                decision.paired = false;
+                decision.health_flags |= DV_PAIR_HEALTH_RPU_CONFLICT;
+                decision.health_flags &= ~DV_PAIR_HEALTH_RESIDUAL_ALLOWED;
+                decision.reason_code = DV_PAIR_REASON_RPU_CONFLICT;
+            } else if (decision.paired && rpu.valid) {
+                decision.health_flags |= DV_PAIR_HEALTH_RPU_VALID;
+                /* Always retain raw/parsed metadata refs BEFORE dropping EL pixels (MEL). */
+                if (rpu.source_layer == DV_LAYER_EL)
+                    retain_dovi_side_data_from_el(bl, el);
+            }
+
+            if (rpu.el_type == DV_EL_MEL)
+                drop_el_pixels = true;
+
+            bl->dv_pair = decision;
+            bl->dv_pair_valid = true;
+
+            MP_VERBOSE(f, "associated BL/EL au=%" PRIu64 "/%" PRIu64 " key=%u el_type=%s rpu=%s\n",
+                       bl->dovi_au_id, el->dovi_au_id, decision.key_kind,
+                       dv_el_type_name(rpu.el_type), dv_rpu_origin_name(rpu.origin));
+
+            if (decision.paired && !drop_el_pixels && !bl->params.no_enhancement_layer) {
+                mp_image_unrefp(&bl->enhancement_layer);
                 bl->enhancement_layer = el;
+            } else {
+                mp_image_unrefp(&bl->enhancement_layer);
+                talloc_free(el);
             }
             mp_pin_in_write(out, MAKE_FRAME(MP_FRAME_VIDEO, bl));
-            continue;
+            break;
         }
 
-        // Drop invalid/known stale EL. Only real timestamps can establish
-        // display order; AU identities alone are insufficient for ordering.
-        if (p->num_el_pending) {
-            struct mp_image *el = p->el_pending[0];
-            if (el->dovi_pair_corrupt ||
-                (el->dovi_pair_pts_valid && bl->dovi_pair_pts_valid &&
-                 el->dovi_pair_pts < bl->dovi_pair_pts - DOVI_PAIR_PTS_TOLERANCE)) {
-                pop_head(&p->el_pending, &p->num_el_pending);
-                continue;
-            }
+        case DV_QACT_EMIT_BL: {
+            if (act.drain_el)
+                drain_all_el(p);
+            struct mp_image *bl = take_head(&p->bl_pending, &p->num_bl_pending);
+            struct dv_frame_identity bl_id = build_frame_id(bl, DV_LAYER_BL);
+            struct dv_pair_decision decision = {
+                .paired = false,
+                .key_kind = DV_PAIR_KEY_NONE,
+                .reason_code = act.reason,
+                .unified_bl_pts = bl->pts,
+                .bl = bl_id,
+                .health_flags = bl->dovi_pair_corrupt
+                                ? DV_PAIR_HEALTH_BL_CORRUPT
+                                : DV_PAIR_HEALTH_BL_VALID,
+            };
+            bl->dv_pair = decision;
+            bl->dv_pair_valid = true;
+            mp_image_unrefp(&bl->enhancement_layer);
+            MP_VERBOSE(f, "emitting unmatched BL %.6f reason=%s (bl=%d el=%d)\n",
+                       bl->pts, dv_pair_reason_name(act.reason),
+                       p->num_bl_pending, p->num_el_pending);
+            mp_pin_in_write(out, MAKE_FRAME(MP_FRAME_VIDEO, bl));
+            break;
         }
-
-        // Splitter explicitly knows whether this AU yielded EL data. If so,
-        // do not abandon it merely because the independent EL decoder was
-        // slower. The full-queue timer guarantees progress without busy waiting
-        // even when demux/decode cannot deliver the expected EL. A timed out
-        // episode stays BL-only (still processing incoming EL and attempting
-        // exact matches) until a successful pair or seek/reset; never incur
-        // the same full timeout for every frame of a damaged region.
-        bool no_split_el = bl->dovi_split_au && bl->dovi_au_id &&
-                           !bl->dovi_el_expected;
-        bool give_up = p->el_eof || bl->dovi_pair_corrupt || no_split_el ||
-                       p->num_el_pending >= QUEUE_MAX;
-        if (!give_up && p->num_bl_pending >= QUEUE_MAX)
-            give_up = wait_for_el_expired(p);
-        if (!give_up)
-            return;
-
-        MP_VERBOSE(f, "emitting unmatched BL %.6f (bl_pending=%d el_pending=%d)\n",
-                   bl->pts, p->num_bl_pending, p->num_el_pending);
-        if (p->num_el_pending >= QUEUE_MAX)
-            pop_head(&p->el_pending, &p->num_el_pending);
-        take_head(&p->bl_pending, &p->num_bl_pending);
-        bl->enhancement_layer = NULL;
-        mp_pin_in_write(out, MAKE_FRAME(MP_FRAME_VIDEO, bl));
+        }
     }
 }
 
 static void pair_reset(struct mp_filter *f)
 {
     struct priv *p = f->priv;
-    recover_wait_budget(p);
+    timer_reset(p);
+    dv_pair_queue_ctrl_reset(&p->qctrl);
     while (p->num_bl_pending)
         pop_head(&p->bl_pending, &p->num_bl_pending);
-    while (p->num_el_pending)
-        pop_head(&p->el_pending, &p->num_el_pending);
+    drain_all_el(p);
     p->bl_eof = false;
     p->el_eof = false;
 }
@@ -296,8 +414,6 @@ void mp_enhancement_pair_reinit_hwdec(struct mp_filter *f)
     struct priv *p = f->priv;
     if (p->el_dec)
         mp_decoder_wrapper_control(p->el_dec, VDCTRL_REINIT, NULL);
-    // Clear paired queues and the async EL decoder's pending output.
-    // The caller seeks both streams to the same position.
     mp_filter_reset(f);
 }
 
@@ -307,6 +423,8 @@ static void pair_destroy(struct mp_filter *f)
     if (p->wait_thread_valid) {
         mp_mutex_lock(&p->wait_lock);
         p->wait_stop = true;
+        p->wait_deadline = 0;
+        p->wait_gen++;
         mp_cond_signal(&p->wait_cond);
         mp_mutex_unlock(&p->wait_lock);
         mp_thread_join(p->wait_thread);
@@ -317,9 +435,7 @@ static void pair_destroy(struct mp_filter *f)
     }
     while (p->num_bl_pending)
         pop_head(&p->bl_pending, &p->num_bl_pending);
-    while (p->num_el_pending)
-        pop_head(&p->el_pending, &p->num_el_pending);
-    // el_dec->f is a child filter, freed by the framework after this returns.
+    drain_all_el(p);
 }
 
 static const struct mp_filter_info pair_filter = {
@@ -343,6 +459,11 @@ struct mp_filter *mp_enhancement_pair_create(struct mp_filter *parent,
     mp_filter_add_pin(f, MP_PIN_OUT, "out");
 
     struct priv *p = f->priv;
+    dv_pair_queue_ctrl_reset(&p->qctrl);
+    p->pair_mode = DV_PAIR_MODE_OFF;
+    p->poc_whitelisted = false;
+    p->current_epoch = 0;
+
     p->el_dec = mp_decoder_wrapper_create(f, el_sh);
     if (p->el_dec)
         mp_decoder_wrapper_set_extra_hw_frames(p->el_dec, QUEUE_MAX);

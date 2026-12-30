@@ -205,6 +205,7 @@ void demux_packet_copy_attribs(struct demux_packet *dst, struct demux_packet *sr
     dst->keyframe = src->keyframe;
     dst->dovi_au_id = src->dovi_au_id;
     dst->dovi_el_expected = src->dovi_el_expected;
+    dst->dv_src_tag = src->dv_src_tag;
     dst->stream = src->stream;
 }
 

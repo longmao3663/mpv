@@ -21,6 +21,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <inttypes.h>
+#include "video/dv_core/identity.h"
 
 // Decoder COPY_OPAQUE payload for split Dolby Vision access units.
 struct dovi_au_tag {
@@ -56,6 +57,8 @@ typedef struct demux_packet {
     // Nonzero identity assigned only to both views of one split DV AU.
     uint64_t dovi_au_id;
     bool dovi_el_expected;
+    // Immutable source picture provenance preserved across copy & cache readback.
+    struct dv_source_picture_tag dv_src_tag;
 
     // backward playback
     bool back_restart : 1;  // restart point (reverse and return previous frames)

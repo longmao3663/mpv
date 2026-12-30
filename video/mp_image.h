@@ -26,6 +26,7 @@
 #include "common/common.h"
 #include "common/msg.h"
 #include "csputils.h"
+#include "video/dv_core/identity.h"
 #include "video/img_format.h"
 
 // Assumed minimum align needed for image allocation. It's notable that FFmpeg's
@@ -131,6 +132,13 @@ typedef struct mp_image {
     bool dovi_pair_corrupt;
     // Real Dolby Vision independent-layer BL stream provenance, not AU pairing.
     bool dovi_layered;
+    // Explicit DV Core identity and pairing decision (never stored in AVFrame opaque_ref).
+    struct dv_frame_identity dv_id;
+    bool dv_id_valid;
+    struct dv_pair_decision dv_pair;
+    bool dv_pair_valid;
+    // Raw RPU buffer retained independently so MEL keeps metadata after dropping EL pixels.
+    struct AVBufferRef *dovi_raw_rpu;
     /* container reported FPS; can be incorrect, or 0 if unknown */
     double nominal_fps;
     /* for private use */

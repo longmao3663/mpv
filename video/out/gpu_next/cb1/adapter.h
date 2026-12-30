@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <dv_host.h>
+#include <dvbridge_pair_abi.h>
 
 struct mp_cb1;
 enum mp_cb1_panel { MP_CB1_PANEL_UNSET, MP_CB1_PANEL_OLED, MP_CB1_PANEL_LCD };
@@ -36,6 +37,7 @@ struct mp_cb1_picture {
     size_t metadata_size;
     double pts, el_pts;
     bool source_encoded, el_matched; // verified by decoder/host, not container declaration
+    const struct dvbridge_pair_desc *pair_desc; // optional versioned pair identity (preferred)
     int dst_x, dst_y, dst_w, dst_h; // physical output rectangle, not decoded crop
     bool ignore_l5;
     bool native_osd_or_lut; // any active overlay/processing unsupported in first stage

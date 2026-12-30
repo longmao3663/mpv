@@ -226,6 +226,13 @@ static enum mp_cb1_result cb1_prepare_mapped(struct mp_cb1 *s, const struct mp_c
     bool mel = dvbridge_dv_is_mel(metadata);
     bool fel = !header->disable_residual_flag && !mel;
     const bool associated = p->el_matched && source->enhancement_layer;
+    bool pair_abi_verified = false;
+    if (p->pair_desc) {
+        uint32_t reject_code = DVBRIDGE_PAIR_OK;
+        if (!dvbridge_pair_validate_desc(p->pair_desc, fel, &reject_code))
+            return fel ? MP_CB1_FEL_REJECTED : MP_CB1_SOURCE_REJECTED;
+        pair_abi_verified = true;
+    }
     int ew = 0, eh = 0;
     if (associated) {
         const struct pl_frame *el = source->enhancement_layer;
@@ -237,7 +244,7 @@ static enum mp_cb1_result cb1_prepare_mapped(struct mp_cb1 *s, const struct mp_c
             return MP_CB1_FEL_REJECTED;
     }
     if (fel && (!p->el_matched || !source->enhancement_layer ||
-                p->pts != p->el_pts))
+                (!pair_abi_verified && p->pts != p->el_pts)))
         return MP_CB1_FEL_REJECTED;
     if (fel) {
         // mpv leaves EL crop all-zero (the libplacebo full-raster sentinel).
@@ -339,7 +346,7 @@ static enum mp_cb1_result cb1_prepare_mapped(struct mp_cb1 *s, const struct mp_c
 #endif
         .target_width=tw, .target_height=th,
     };
-    const double el_pts = fel ? p->el_pts : p->pts;
+    const double el_pts = (fel && !pair_abi_verified) ? p->el_pts : p->pts;
     const pl_tex tex = p->target->planes[0].texture;
     const bool flip = p->target->planes[0].flipped;
     bool rgb_ok, resolve_ok;

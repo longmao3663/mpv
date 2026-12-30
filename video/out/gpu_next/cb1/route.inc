@@ -311,12 +311,57 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
         mpi->dovi_pair_corrupt)
         return cb1_reject(p, "current original Dolby Vision decoder frame required");
     struct mp_image *el = mpi->enhancement_layer;
-    bool paired = el && !mpi->params.no_enhancement_layer &&
-                  !el->dovi_pair_corrupt &&
-                  (mpi->dovi_split_au ?
-                   mpi->dovi_au_id && mpi->dovi_au_id == el->dovi_au_id :
-                   mpi->dovi_pair_pts_valid && el->dovi_pair_pts_valid &&
-                   fabs(mpi->dovi_pair_pts - el->dovi_pair_pts) <= 1e-6);
+    bool paired = false;
+    struct dvbridge_pair_desc pair_desc;
+    const struct dvbridge_pair_desc *pair_desc_ptr = NULL;
+    if (mpi->dv_pair_valid) {
+        memset(&pair_desc, 0, sizeof(pair_desc));
+        pair_desc.struct_size = sizeof(pair_desc);
+        pair_desc.abi_version = DVBRIDGE_PAIR_ABI_VERSION;
+        pair_desc.key_kind = mpi->dv_pair.key_kind;
+        pair_desc.anchor_kind = mpi->dv_pair.anchor_kind;
+        pair_desc.health_flags = mpi->dv_pair.health_flags;
+        pair_desc.reason_code = mpi->dv_pair.reason_code;
+        pair_desc.unified_bl_pts = mpi->dv_pair.unified_bl_pts;
+        pair_desc.shift = mpi->dv_pair.shift;
+        pair_desc.bl.session_id = mpi->dv_pair.bl.session_id;
+        pair_desc.bl.timeline_epoch = mpi->dv_pair.bl.timeline_epoch;
+        pair_desc.bl.source_segment = mpi->dv_pair.bl.source_segment;
+        pair_desc.bl.stream_group_revision = mpi->dv_pair.bl.stream_group_revision;
+        pair_desc.bl.decode_gen = mpi->dv_pair.bl.decode_gen;
+        pair_desc.bl.au_id = mpi->dv_pair.bl.au_id;
+        pair_desc.bl.raw_pts = mpi->dv_pair.bl.raw_pts;
+        pair_desc.bl.position = mpi->dv_pair.bl.position;
+        pair_desc.bl.timebase_num = mpi->dv_pair.bl.timebase_num;
+        pair_desc.bl.timebase_den = mpi->dv_pair.bl.timebase_den;
+        pair_desc.bl.poc = mpi->dv_pair.bl.poc;
+        pair_desc.bl.layer_role = mpi->dv_pair.bl.layer_role;
+        pair_desc.bl.flags = mpi->dv_pair.bl.flags;
+        pair_desc.el.session_id = mpi->dv_pair.el.session_id;
+        pair_desc.el.timeline_epoch = mpi->dv_pair.el.timeline_epoch;
+        pair_desc.el.source_segment = mpi->dv_pair.el.source_segment;
+        pair_desc.el.stream_group_revision = mpi->dv_pair.el.stream_group_revision;
+        pair_desc.el.decode_gen = mpi->dv_pair.el.decode_gen;
+        pair_desc.el.au_id = mpi->dv_pair.el.au_id;
+        pair_desc.el.raw_pts = mpi->dv_pair.el.raw_pts;
+        pair_desc.el.position = mpi->dv_pair.el.position;
+        pair_desc.el.timebase_num = mpi->dv_pair.el.timebase_num;
+        pair_desc.el.timebase_den = mpi->dv_pair.el.timebase_den;
+        pair_desc.el.poc = mpi->dv_pair.el.poc;
+        pair_desc.el.layer_role = mpi->dv_pair.el.layer_role;
+        pair_desc.el.flags = mpi->dv_pair.el.flags;
+        pair_desc_ptr = &pair_desc;
+        paired = el && !mpi->params.no_enhancement_layer &&
+                 !el->dovi_pair_corrupt && mpi->dv_pair.paired &&
+                 dvbridge_pair_validate_desc(pair_desc_ptr, true, NULL);
+    } else {
+        paired = el && !mpi->params.no_enhancement_layer &&
+                 !el->dovi_pair_corrupt &&
+                 (mpi->dovi_split_au ?
+                  mpi->dovi_au_id && mpi->dovi_au_id == el->dovi_au_id :
+                  mpi->dovi_pair_pts_valid && el->dovi_pair_pts_valid &&
+                  fabs(mpi->dovi_pair_pts - el->dovi_pair_pts) <= 1e-6);
+    }
     AVBufferRef *metadata = cb1_original_metadata(mpi);
     if (!metadata && paired)
         metadata = cb1_original_metadata(el);
@@ -419,7 +464,7 @@ static bool cb1_route_draw(struct mppl_video *p, struct vo_frame *frame,
     const struct mp_cb1_picture picture = {
         .source=image, .target=&resolved_target, .metadata=metadata->data,
         .metadata_size=metadata->size, .pts=mpi->pts, .el_pts=paired ? el->pts : mpi->pts,
-        .source_encoded=true, .el_matched=paired,
+        .source_encoded=true, .el_matched=paired, .pair_desc=pair_desc_ptr,
         .output=p->cb1_mode, .bits=actual.repr.bits.color_depth,
         .limited=actual.repr.levels == PL_COLOR_LEVELS_LIMITED,
 #if HAVE_CB1_D3D11_ADAPTER

@@ -52,6 +52,7 @@
 #include "demux/packet.h"
 #include "demux/packet_pool.h"
 #include "video/csputils.h"
+#include "video/dv_core/identity.h"
 #include "video/sws_utils.h"
 #include "video/out/vo.h"
 
@@ -224,6 +225,10 @@ typedef struct lavc_ctx {
     bool intra_only;
     int framedrop_flags;
     int extra_hw_frames_hint; // VDCTRL_SET_EXTRA_HW_FRAMES
+    uint64_t dv_decode_gen;
+    uint64_t dv_timeline_epoch;
+    uint64_t dv_session_id;
+    bool dv_copy_opaque;
 
     bool hw_probing;
     struct demux_packet **sent_packets;
@@ -864,8 +869,17 @@ static void init_avctx(struct mp_filter *vd)
 
     mp_set_avopts(vd->log, avctx, lavc_param->avopts);
 
-    if (ctx->codec->dovi_split_au)
+    if (ctx->codec->dovi_split_au || ctx->codec->dovi_layered || ctx->codec->dovi) {
         avctx->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
+        ctx->dv_copy_opaque = true;
+    } else {
+        ctx->dv_copy_opaque = false;
+    }
+    if (!ctx->dv_session_id)
+        ctx->dv_session_id = 1;
+    ctx->dv_decode_gen++;
+    if (!ctx->dv_timeline_epoch)
+        ctx->dv_timeline_epoch = 1;
 
     // Do this after the above avopt handling in case it changes values
     ctx->skip_frame = avctx->skip_frame;
@@ -935,6 +949,7 @@ static void flush_all(struct mp_filter *vd)
         talloc_free(ctx->requeue_packets[n]);
     ctx->num_requeue_packets = 0;
 
+    ctx->dv_timeline_epoch++;
     reset_avctx(vd);
 }
 
@@ -1241,6 +1256,16 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
 
     prepare_decoding(vd);
 
+    // Enforce EL's own keyframe before mp_set_av_packet so hardware wait_for_keyframe
+    // never borrows BL's KEY flag.
+    bool is_tagged_el = pkt && pkt->dv_src_tag.magic == DV_SOURCE_PICTURE_TAG_MAGIC &&
+                        pkt->dv_src_tag.layer_role == DV_LAYER_EL;
+    bool el_own_key = is_tagged_el &&
+                      (pkt->dv_src_tag.flags & DV_ID_IS_IDR) != 0 &&
+                      !(pkt->dv_src_tag.flags & DV_ID_CORRUPT);
+    if (is_tagged_el)
+        pkt->keyframe = el_own_key;
+
     if (ctx->wait_for_keyframe > 0 && pkt) {
         if (!pkt->keyframe && !ctx->intra_only) {
             MP_DBG(vd, "Waiting for keyframe after reinit (dropping frame).\n");
@@ -1255,12 +1280,47 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
 
     mp_set_av_packet(ctx->avpkt, pkt, &ctx->codec_timebase);
 
-    if (pkt && ctx->codec->dovi_split_au && pkt->dovi_au_id) {
-        struct dovi_au_tag tag = {
-            .id = pkt->dovi_au_id,
-            .el_expected = pkt->dovi_el_expected,
-            .corrupt = ctx->avpkt->flags & AV_PKT_FLAG_CORRUPT,
+    // Re-enforce EL's own KEY bit AFTER mp_set_av_packet (which ORs avpacket->flags back in).
+    if (is_tagged_el) {
+        if (el_own_key)
+            ctx->avpkt->flags |= AV_PKT_FLAG_KEY;
+        else
+            ctx->avpkt->flags &= ~AV_PKT_FLAG_KEY;
+    }
+
+    if (pkt && ctx->dv_copy_opaque && !ctx->avpkt->opaque_ref) {
+        bool src_valid = pkt->dv_src_tag.magic == DV_SOURCE_PICTURE_TAG_MAGIC &&
+                         pkt->dv_src_tag.version == DV_SOURCE_PICTURE_TAG_VERSION;
+        struct dv_decode_tag tag = {
+            .magic = DV_DECODE_TAG_MAGIC,
+            .version = DV_DECODE_TAG_VERSION,
+            .session_id = ctx->dv_session_id ? ctx->dv_session_id : 1,
+            .timeline_epoch = ctx->dv_timeline_epoch ? ctx->dv_timeline_epoch : 1,
+            .source_segment = src_valid ? pkt->dv_src_tag.source_segment : 1,
+            .stream_group_revision = src_valid ? pkt->dv_src_tag.stream_group_revision : 0,
+            .decode_gen = ctx->dv_decode_gen ? ctx->dv_decode_gen : 1,
+            .au_id = src_valid ? pkt->dv_src_tag.au_id : pkt->dovi_au_id,
+            .raw_pts = src_valid ? pkt->dv_src_tag.raw_pts
+                     : (pkt->pts != MP_NOPTS_VALUE
+                        ? mp_pts_to_av(pkt->pts, &ctx->codec_timebase)
+                        : DV_RAW_PTS_INVALID),
+            .position = src_valid ? pkt->dv_src_tag.position : 0,
+            .anchor_rev = src_valid ? pkt->dv_src_tag.anchor_rev : 0,
+            .timebase_num = src_valid ? pkt->dv_src_tag.timebase_num : ctx->codec_timebase.num,
+            .timebase_den = src_valid ? pkt->dv_src_tag.timebase_den : ctx->codec_timebase.den,
+            .poc = src_valid ? pkt->dv_src_tag.poc : DV_POC_INVALID,
+            .layer_role = src_valid ? pkt->dv_src_tag.layer_role : DV_LAYER_UNKNOWN,
+            .nal_type = src_valid ? pkt->dv_src_tag.nal_type : 0,
+            .flags = src_valid ? pkt->dv_src_tag.flags : DV_ID_VALID,
         };
+        if (ctx->codec->dovi_split_au)
+            tag.flags |= DV_ID_SPLIT_AU;
+        if (pkt->dovi_el_expected)
+            tag.flags |= DV_ID_EL_EXPECTED;
+        if (ctx->avpkt->flags & AV_PKT_FLAG_CORRUPT)
+            tag.flags |= DV_ID_CORRUPT;
+        if (tag.raw_pts != DV_RAW_PTS_INVALID)
+            tag.flags |= DV_ID_PTS_VALID;
         ctx->avpkt->opaque_ref = av_buffer_alloc(sizeof(tag));
         if (ctx->avpkt->opaque_ref)
             memcpy(ctx->avpkt->opaque_ref->data, &tag, sizeof(tag));
@@ -1373,18 +1433,54 @@ static int decode_frame(struct mp_filter *vd)
     mpi->dovi_layered = ctx->codec->dovi_layered;
     mpi->pts = mp_pts_from_av(ctx->pic->pts, &ctx->codec_timebase);
     mpi->dovi_split_au = ctx->codec->dovi_split_au;
-    if (mpi->dovi_split_au && ctx->pic->opaque_ref &&
-        ctx->pic->opaque_ref->size == sizeof(struct dovi_au_tag)) {
+    mpi->dovi_pair_pts = mpi->pts;
+    mpi->dovi_pair_pts_valid = ctx->pic->pts != AV_NOPTS_VALUE;
+    mpi->dovi_pair_corrupt = !!(ctx->pic->flags & AV_FRAME_FLAG_CORRUPT) ||
+                             ctx->pic->decode_error_flags != 0;
+    if (ctx->pic->opaque_ref &&
+        ctx->pic->opaque_ref->size == sizeof(struct dv_decode_tag)) {
+        struct dv_decode_tag tag;
+        memcpy(&tag, ctx->pic->opaque_ref->data, sizeof(tag));
+        if (tag.magic == DV_DECODE_TAG_MAGIC &&
+            tag.version == DV_DECODE_TAG_VERSION) {
+            uint32_t flags = tag.flags;
+            if (mpi->dovi_pair_corrupt)
+                flags |= DV_ID_CORRUPT;
+            if (mpi->dovi_pair_pts_valid)
+                flags |= DV_ID_PTS_VALID;
+            mpi->dovi_au_id = tag.au_id;
+            mpi->dovi_el_expected = !!(flags & DV_ID_EL_EXPECTED);
+            mpi->dovi_pair_corrupt = !!(flags & DV_ID_CORRUPT);
+            mpi->dv_id = (struct dv_frame_identity) {
+                .session_id = tag.session_id,
+                .timeline_epoch = tag.timeline_epoch,
+                .source_segment = tag.source_segment,
+                .stream_group_revision = tag.stream_group_revision,
+                .decode_gen = tag.decode_gen,
+                .au_id = tag.au_id,
+                .raw_pts = mpi->dovi_pair_pts_valid && tag.raw_pts != DV_RAW_PTS_INVALID
+                           ? tag.raw_pts : ctx->pic->pts,
+                .timebase_num = tag.timebase_num > 0 ? tag.timebase_num : ctx->codec_timebase.num,
+                .timebase_den = tag.timebase_den > 0 ? tag.timebase_den : ctx->codec_timebase.den,
+                .pts_sec = mpi->pts,
+                .poc = tag.poc,
+                .position = tag.position,
+                .anchor_rev = tag.anchor_rev,
+                .layer_role = tag.layer_role,
+                .anchor_kind = tag.anchor_kind,
+                .nal_type = tag.nal_type,
+                .flags = flags,
+            };
+            mpi->dv_id_valid = true;
+        }
+    } else if (mpi->dovi_split_au && ctx->pic->opaque_ref &&
+               ctx->pic->opaque_ref->size == sizeof(struct dovi_au_tag)) {
         struct dovi_au_tag tag;
         memcpy(&tag, ctx->pic->opaque_ref->data, sizeof(tag));
         mpi->dovi_au_id = tag.id;
         mpi->dovi_el_expected = tag.el_expected;
-        mpi->dovi_pair_corrupt = tag.corrupt;
+        mpi->dovi_pair_corrupt |= tag.corrupt;
     }
-    mpi->dovi_pair_pts = mpi->pts;
-    mpi->dovi_pair_pts_valid = ctx->pic->pts != AV_NOPTS_VALUE;
-    mpi->dovi_pair_corrupt |= !!(ctx->pic->flags & AV_FRAME_FLAG_CORRUPT) ||
-                             ctx->pic->decode_error_flags != 0;
     mpi->dts = mp_pts_from_av(ctx->pic->pkt_dts, &ctx->codec_timebase);
     mpi->pkt_duration = mp_pts_from_av(ctx->pic->duration, &ctx->codec_timebase);
     mpi->pkt_timebase = MPMAX(ctx->codec->timestamp_step, av_q2d(ctx->codec_timebase));

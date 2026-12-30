@@ -240,6 +240,7 @@ static void mp_image_destructor(void *ptr)
     av_buffer_unref(&mpi->icc_profile);
     av_buffer_unref(&mpi->a53_cc);
     av_buffer_unref(&mpi->dovi);
+    av_buffer_unref(&mpi->dovi_raw_rpu);
     av_buffer_unref(&mpi->film_grain);
     for (int n = 0; n < mpi->num_ff_side_data; n++)
         av_buffer_unref(&mpi->ff_side_data[n].buf);
@@ -376,6 +377,7 @@ struct mp_image *mp_image_new_ref(struct mp_image *img)
     ref_buffer(&new->icc_profile);
     ref_buffer(&new->a53_cc);
     ref_buffer(&new->dovi);
+    ref_buffer(&new->dovi_raw_rpu);
     ref_buffer(&new->film_grain);
 
     new->ff_side_data = talloc_memdup(NULL, new->ff_side_data,
@@ -417,6 +419,7 @@ struct mp_image *mp_image_new_dummy_ref(struct mp_image *img)
     new->icc_profile = NULL;
     new->a53_cc = NULL;
     new->dovi = NULL;
+    new->dovi_raw_rpu = NULL;
     new->film_grain = NULL;
     new->num_ff_side_data = 0;
     new->ff_side_data = NULL;
@@ -577,6 +580,10 @@ void mp_image_copy_attributes(struct mp_image *dst, struct mp_image *src)
     dst->dovi_el_expected = src->dovi_el_expected;
     dst->dovi_layered = src->dovi_layered;
     dst->dovi_pair_corrupt = src->dovi_pair_corrupt;
+    dst->dv_id = src->dv_id;
+    dst->dv_id_valid = src->dv_id_valid;
+    dst->dv_pair = src->dv_pair;
+    dst->dv_pair_valid = src->dv_pair_valid;
     dst->params.vflip = src->params.vflip;
     dst->params.rotate = src->params.rotate;
     dst->params.stereo3d = src->params.stereo3d;
@@ -610,6 +617,7 @@ void mp_image_copy_attributes(struct mp_image *dst, struct mp_image *src)
     }
     assign_bufref(&dst->icc_profile, src->icc_profile);
     assign_bufref(&dst->dovi, src->dovi);
+    assign_bufref(&dst->dovi_raw_rpu, src->dovi_raw_rpu);
     dst->dolby_vision_profile = src->dolby_vision_profile;
     dst->hdr10_static = src->hdr10_static;
     assign_bufref(&dst->film_grain, src->film_grain);
@@ -1182,6 +1190,8 @@ struct mp_image *mp_image_from_av_frame(struct AVFrame *src)
 
     // Only restore the opaque image parameters created by mp_image_to_av_frame.
     // Decoder COPY_OPAQUE may carry a smaller packet identity instead.
+    _Static_assert(sizeof(struct dv_decode_tag) != sizeof(struct mp_image_params),
+                   "dv_decode_tag size must not collide with mp_image_params");
     if (src->opaque_ref && src->opaque_ref->size == sizeof(struct mp_image_params)) {
         struct mp_image_params *p = (void *)src->opaque_ref->data;
         dst->params.stereo3d = p->stereo3d;
@@ -1250,6 +1260,7 @@ struct mp_image *mp_image_from_av_frame(struct AVFrame *src)
 
     sd = av_frame_get_side_data(src, AV_FRAME_DATA_DOVI_RPU_BUFFER);
     if (sd) {
+        dst->dovi_raw_rpu = sd->buf;
         pl_hdr_metadata_from_dovi_rpu(&dst->params.color.hdr, sd->buf->data,
                                       sd->buf->size);
     }
