@@ -30,7 +30,9 @@
 #define YU_IPC_MAX_LINE_BYTES 65536
 #define YU_IDEMPOTENCY_CAPACITY 512
 #define YU_UI_ACTION_QUEUE_CAP 64
-#define YU_WORKER_BUILD_ID "mpv-c183c06f14-p1"
+#ifndef YU_WORKER_BUILD_ID
+#define YU_WORKER_BUILD_ID "mpv-yu-worker-dev"
+#endif
 
 struct MPContext;
 struct MPOpts;
@@ -87,6 +89,7 @@ struct yu_session_ctx {
     struct MPContext *mpctx;
     bool worker_mode;
     int64_t controller_pid;
+    uint64_t worker_start_time_ns;
     char session_id[96];
 
     enum yu_lifecycle lifecycle;
@@ -155,6 +158,7 @@ struct yu_session_ctx {
     uint64_t ui_actions_executed;
     uint64_t ui_actions_failed;
     uint64_t ui_actions_dropped;
+    bool ui_layer_dirty;
     char ui_last_executed_action[64];
     char ui_last_action_status[32];
 
@@ -281,6 +285,7 @@ void yu_ui_mpv_init(struct MPContext *mpctx);
 void yu_ui_mpv_uninit(struct MPContext *mpctx);
 void yu_ui_mpv_publish_state(struct MPContext *mpctx);
 void yu_ui_mpv_sync_osd(struct MPContext *mpctx);
+void yu_ui_mpv_consume_pending_layer(struct MPContext *mpctx);
 void yu_ui_mpv_drain_actions(struct MPContext *mpctx);
 
 // P3 disc state sync (called from player/discnav.c)

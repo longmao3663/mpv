@@ -100,6 +100,8 @@ struct AlignedPixelStorage {
 };
 
 struct OwnedLayerBuffer {
+    std::string session_id;
+    float ref_white_nits = YU_UI_DEFAULT_REF_WHITE_NITS;
     uint64_t buffer_id = 0;
     uint64_t layer_revision = 0;
     uint64_t geometry_revision = 0;
@@ -114,7 +116,9 @@ struct OwnedLayerBuffer {
     int32_t alloc_height = 0;
     uint32_t stride_bytes = 0;
     uint32_t byte_align = 64;
+    yu_ui_rect_i32_t dst_rect{0, 0, 0, 0};
     yu_ui_rect_i32_t dirty_rect{0, 0, 0, 0};
+    yu_ui_rect_i32_t clip_rect{0, 0, YU_UI_CANVAS_WIDTH, YU_UI_CANVAS_HEIGHT};
     AlignedPixelStorage pixels;
     std::atomic<uint64_t> refs{1}; // 1 logical owner slot + 1 per active borrow
 };
@@ -163,6 +167,25 @@ struct LayerReleaseControl {
     uint64_t active_count() {
         std::lock_guard<std::mutex> lk(mu);
         return active_vo_refs;
+    }
+
+    // REV-042: deduplicated total held pixel bytes across latest_layer + unique inflight borrows.
+    uint64_t total_held_bytes(const std::shared_ptr<OwnedLayerBuffer>& latest) {
+        std::lock_guard<std::mutex> lk(mu);
+        uint64_t total = 0;
+        std::unordered_map<uint64_t, uint64_t> seen;
+        if (latest && latest->buffer_id != 0) {
+            seen.emplace(latest->buffer_id, static_cast<uint64_t>(latest->pixels.size));
+        }
+        for (const auto& kv : inflight_borrows) {
+            if (kv.second && kv.second->buffer_id != 0) {
+                seen.emplace(kv.second->buffer_id, static_cast<uint64_t>(kv.second->pixels.size));
+            }
+        }
+        for (const auto& kv : seen) {
+            total += kv.second;
+        }
+        return total;
     }
 };
 
@@ -370,6 +393,8 @@ struct yu_ui_engine {
         current_semantics_json = yu::ui::UiLayoutEngine::serialize_semantics_json(model, current_layout);
 
         auto buf = std::make_shared<OwnedLayerBuffer>();
+        buf->session_id = session_id;
+        buf->ref_white_nits = ref_white_nits;
         buf->layer_revision = layer_revision;
         buf->geometry_revision = viewport.geometry_revision;
         buf->timeline_epoch = model.snapshot().timeline_epoch;
@@ -377,6 +402,10 @@ struct yu_ui_engine {
         buf->valid_from_us = now_us;
         buf->canvas_w = canvas_w;
         buf->canvas_h = canvas_h;
+        // REV-023: atomically snapshot exact aspect-preserving dst_rect matching hit coords!
+        buf->dst_rect = current_layout.transform.canvas_to_physical_rect(
+            {0.0f, 0.0f, static_cast<float>(canvas_w), static_cast<float>(canvas_h)});
+        buf->clip_rect = current_layout.clip_canvas_rect;
         buf->dirty_rect = current_layout.dirty_canvas_rect;
 
         if (current_layout.suspended_zero_size || !current_layout.controls_visible) {
@@ -455,15 +484,45 @@ struct yu_ui_engine {
         for (;;) {
             UiMessage msg;
             bool has_msg = false;
+            bool periodic_tick = false;
             {
                 std::unique_lock<std::mutex> lk(state_mu);
-                queue_cv.wait(lk, [this]() { return !queue.empty() || shutting_down; });
+                // REV-022: schedule deadline wakeup for monotonic auto-hide/animation ticks
+                // so paused frames with zero external input still update & publish new layers.
+                if (queue.empty() && !shutting_down &&
+                    model.controls_visible() && !model.is_auto_hide_paused()) {
+                    queue_cv.wait_until(
+                        lk,
+                        std::chrono::steady_clock::now() + std::chrono::milliseconds(100),
+                        [this]() { return !queue.empty() || shutting_down; });
+                } else {
+                    queue_cv.wait(lk, [this]() { return !queue.empty() || shutting_down; });
+                }
                 if (queue.empty() && shutting_down) {
                     break;
                 }
-                msg = std::move(queue.front());
-                queue.pop_front();
-                has_msg = true;
+                if (!queue.empty()) {
+                    msg = std::move(queue.front());
+                    queue.pop_front();
+                    has_msg = true;
+                } else {
+                    periodic_tick = true;
+                }
+            }
+            if (periodic_tick) {
+                try {
+                    std::lock_guard<std::mutex> lk(state_mu);
+                    const uint64_t now_us = monotonic_now_us();
+                    if (model.tick(now_us) || model.is_dirty()) {
+                        layer_revision++;
+                        render_and_publish_on_ui_thread_locked(now_us);
+                    }
+                } catch (const std::bad_alloc&) {
+                    last_thread_error.store(YU_UI_ERR_NO_MEMORY, std::memory_order_release);
+                } catch (...) {
+                    last_thread_error.store(YU_UI_ERR_EXCEPTION, std::memory_order_release);
+                }
+                continue;
             }
             if (!has_msg) continue;
             if (msg.kind == MsgKind::Stop) {
@@ -783,16 +842,8 @@ yu_ui_status_t yu_ui_acquire_layer(yu_ui_handle* handle,
 
         std::shared_ptr<OwnedLayerBuffer> buf;
         std::shared_ptr<LayerReleaseControl> ctrl;
-        std::string sess_id;
-        float ref_white = YU_UI_DEFAULT_REF_WHITE_NITS;
-        yu_ui_rect_i32_t dst_rect{0, 0, 0, 0};
         {
-            std::lock_guard<std::mutex> lk(handle->state_mu);
-            sess_id = handle->session_id;
-            ref_white = handle->ref_white_nits;
-            dst_rect = {0, 0, handle->viewport.width_px, handle->viewport.height_px};
-        }
-        {
+            // REV-023: single-lock immutable snapshot; zero cross-lock read of state_mu viewport!
             std::lock_guard<std::mutex> llk(handle->layer_mu);
             buf = handle->latest_layer;
             ctrl = handle->release_ctrl;
@@ -808,7 +859,7 @@ yu_ui_status_t yu_ui_acquire_layer(yu_ui_handle* handle,
             return YU_UI_ERR_STALE_GEOMETRY;
         }
 
-        copy_str(out_layer->session_id, sizeof(out_layer->session_id), sess_id);
+        copy_str(out_layer->session_id, sizeof(out_layer->session_id), buf->session_id);
         out_layer->timeline_epoch = buf->timeline_epoch;
         out_layer->output_epoch = buf->output_epoch;
         out_layer->geometry_revision = buf->geometry_revision;
@@ -821,10 +872,10 @@ yu_ui_status_t yu_ui_acquire_layer(yu_ui_handle* handle,
         out_layer->canvas_w = buf->canvas_w;
         out_layer->canvas_h = buf->canvas_h;
         out_layer->dirty_rect = buf->dirty_rect;
-        out_layer->clip_rect = {0, 0, buf->canvas_w, buf->canvas_h};
+        out_layer->clip_rect = buf->clip_rect;
         out_layer->primaries = YU_UI_PRIMARIES_BT709;
         out_layer->transfer = YU_UI_TRANSFER_SRGB;
-        out_layer->ref_white_nits = ref_white;
+        out_layer->ref_white_nits = buf->ref_white_nits;
 
         if (buf->visibility == YU_UI_LAYER_VISIBLE && buf->pixels.ptr && buf->pixels.size > 0) {
             auto* tok = new LayerBorrowToken();
@@ -833,7 +884,7 @@ yu_ui_status_t yu_ui_acquire_layer(yu_ui_handle* handle,
             tok->borrow_id = ctrl->acquire(buf); // unique per-borrow token (REV-004)
 
             out_layer->src_rect = {0, 0, buf->width, buf->height};
-            out_layer->dst_rect = dst_rect;
+            out_layer->dst_rect = buf->dst_rect;
             out_layer->format = YU_UI_PIXFMT_BGRA_PREMUL;
             out_layer->stride_bytes = buf->stride_bytes;
             out_layer->byte_align = buf->byte_align;
@@ -891,11 +942,14 @@ yu_ui_status_t yu_ui_get_stats(yu_ui_handle* handle, yu_ui_stats_t* out_stats) {
         out_stats->struct_size = sizeof(*out_stats);
         out_stats->abi_version = YU_UI_ABI_VERSION;
 
+        std::shared_ptr<OwnedLayerBuffer> latest;
         std::shared_ptr<LayerReleaseControl> ctrl;
         {
             std::lock_guard<std::mutex> llk(handle->layer_mu);
+            latest = handle->latest_layer;
             ctrl = handle->release_ctrl;
         }
+        const uint64_t held_layer_bytes = ctrl ? ctrl->total_held_bytes(latest) : 0;
         std::lock_guard<std::mutex> lk(handle->state_mu);
         out_stats->layer_revision = handle->layer_revision;
         out_stats->geometry_revision = handle->viewport.geometry_revision;
@@ -907,7 +961,7 @@ yu_ui_status_t yu_ui_get_stats(yu_ui_handle* handle, yu_ui_stats_t* out_stats) {
         out_stats->action_count = handle->arbiter.action_count();
         out_stats->dropped_stale_inputs = handle->arbiter.dropped_stale();
         out_stats->dropped_dup_inputs = handle->arbiter.dropped_dup();
-        out_stats->cache_bytes = handle->sw_cache_bytes.load(std::memory_order_relaxed);
+        out_stats->cache_bytes = handle->sw_cache_bytes.load(std::memory_order_relaxed) + held_layer_bytes;
         out_stats->cache_budget_bytes = handle->max_cache_bytes;
         out_stats->last_media_pts = handle->last_media_pts;
         out_stats->scale = handle->current_layout.transform.scale;

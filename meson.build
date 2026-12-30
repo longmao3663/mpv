@@ -19,6 +19,18 @@ build_root = meson.project_build_root()
 source_root = meson.project_source_root()
 python = find_program('python3')
 
+# REV-037: derive real worker build_id from git revision + MPV_VERSION.
+git_exe = find_program('git', required: false)
+yu_git_rev = 'nogit'
+if git_exe.found()
+    yu_git_cmd = run_command(git_exe, '-C', source_root, 'rev-parse', '--short=10', 'HEAD', check: false)
+    if yu_git_cmd.returncode() == 0
+        yu_git_rev = yu_git_cmd.stdout().strip()
+    endif
+endif
+yu_worker_build_id = 'mpv-' + meson.project_version() + '-' + yu_git_rev
+add_project_arguments('-DYU_WORKER_BUILD_ID="@0@"'.format(yu_worker_build_id), language: 'c')
+
 # ffmpeg
 libavcodec = dependency('libavcodec', version: '>= 60.31.102')
 libavfilter = dependency('libavfilter', version: '>= 9.12.100')
@@ -891,11 +903,14 @@ if features['libavdevice']
     dependencies += libavdevice
 endif
 
+# REV-050: stream/bluray_state.c is pure C11 with zero libbluray dependency and
+# is referenced by player/discnav.c and demux/demux_disc.c unconditionally.
+sources += files('stream/bluray_state.c')
 libbluray = dependency('libbluray', version: '>= 1.0.2', required: get_option('libbluray'))
 features += {'libbluray': libbluray.found()}
 if features['libbluray']
     dependencies += libbluray
-    sources += files('stream/stream_bluray.c', 'stream/bluray_state.c')
+    sources += files('stream/stream_bluray.c')
 endif
 
 libm = cc.find_library('m', required: false)

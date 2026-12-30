@@ -29,10 +29,50 @@ inline void blend_premul_bgra(uint8_t* px, float sr, float sg, float sb, float s
     if (px[2] > px[3]) px[2] = px[3];
 }
 
-// Minimal crisp 5x7 ASCII bitmap glyph helper for Linux software verification rasterizer.
-// Non-ASCII UTF-8 bytes render compact placeholder blocks with proper advance so text bounds
-// and anti-edge premultiplied invariants are verifiable without external font dependencies.
-const uint8_t* ascii_glyph_5x7(char c) {
+// REV-042: UTF-8 decoder + readable 5x7 ASCII glyph table + distinct full-width
+// CJK fallback glyph box (avoids rendering 3 broken byte boxes per Chinese char).
+uint32_t next_utf8_codepoint(const std::string& s, size_t& i) {
+    unsigned char b0 = static_cast<unsigned char>(s[i]);
+    if (b0 < 0x80) {
+        i += 1;
+        return b0;
+    }
+    if ((b0 & 0xE0) == 0xC0 && i + 1 < s.size()) {
+        unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+        if ((b1 & 0xC0) == 0x80) {
+            i += 2;
+            return ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+        }
+    } else if ((b0 & 0xF0) == 0xE0 && i + 2 < s.size()) {
+        unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+        unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+        if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+            i += 3;
+            return ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+        }
+    } else if ((b0 & 0xF8) == 0xF0 && i + 3 < s.size()) {
+        unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+        unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+        unsigned char b3 = static_cast<unsigned char>(s[i + 3]);
+        if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+            i += 4;
+            return ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+        }
+    }
+    i += 1;
+    return 0xFFFD;
+}
+
+bool is_cjk_wide_codepoint(uint32_t cp) {
+    return (cp >= 0x3000 && cp <= 0x30FF) ||
+           (cp >= 0x3400 && cp <= 0x4DBF) ||
+           (cp >= 0x4E00 && cp <= 0x9FFF) ||
+           (cp >= 0xAC00 && cp <= 0xD7AF) ||
+           (cp >= 0xF900 && cp <= 0xFAFF) ||
+           (cp >= 0xFF00 && cp <= 0xFFEF);
+}
+
+const uint8_t* ascii_glyph_5x7(char c, bool& out_exact_hit) {
     if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
     static const uint8_t kBlank[7] = {0, 0, 0, 0, 0, 0, 0};
     static const uint8_t kBlock[7] = {0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F};
@@ -48,18 +88,53 @@ const uint8_t* ascii_glyph_5x7(char c) {
         {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E},
         {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C},
     };
+    static const uint8_t kLetters[26][7] = {
+        {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, // A
+        {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}, // B
+        {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}, // C
+        {0x1C,0x12,0x11,0x11,0x11,0x12,0x1C}, // D
+        {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, // E
+        {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}, // F
+        {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}, // G
+        {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, // H
+        {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}, // I
+        {0x07,0x02,0x02,0x02,0x12,0x12,0x0C}, // J
+        {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, // K
+        {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}, // L
+        {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}, // M
+        {0x11,0x19,0x15,0x13,0x11,0x11,0x11}, // N
+        {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}, // O
+        {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}, // P
+        {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}, // Q
+        {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}, // R
+        {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, // S
+        {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, // T
+        {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}, // U
+        {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}, // V
+        {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}, // W
+        {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, // X
+        {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}, // Y
+        {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, // Z
+    };
     static const uint8_t kColon[7] = {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00};
     static const uint8_t kSlash[7] = {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10};
     static const uint8_t kLt[7] = {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02};
     static const uint8_t kGt[7] = {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08};
     static const uint8_t kDash[7] = {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
+    static const uint8_t kDot[7] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
+    static const uint8_t kUnderscore[7] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F};
+    out_exact_hit = true;
     if (c == ' ') return kBlank;
     if (c >= '0' && c <= '9') return kDigits[c - '0'];
+    if (c >= 'A' && c <= 'Z') return kLetters[c - 'A'];
     if (c == ':') return kColon;
     if (c == '/') return kSlash;
     if (c == '<') return kLt;
     if (c == '>') return kGt;
     if (c == '-') return kDash;
+    if (c == '.') return kDot;
+    if (c == '_') return kUnderscore;
+    out_exact_hit = false;
     return kBlock;
 }
 
@@ -165,29 +240,63 @@ void SoftwareRasterBackend::draw_text_premul(std::vector<uint8_t>& buf, int32_t 
                                              int32_t align) {
     if (utf8.empty()) return;
     int32_t scale = std::max(1, static_cast<int32_t>(std::lround(font_size / 7.0f)));
-    float adv = static_cast<float>(6 * scale);
-    float total_w = static_cast<float>(utf8.size()) * adv;
+    float ascii_adv = static_cast<float>(6 * scale);
+    float cjk_adv = static_cast<float>(9 * scale);
+
+    // First pass: decode UTF-8 codepoints to measure true display width.
+    std::vector<uint32_t> cps;
+    cps.reserve(utf8.size());
+    float total_w = 0.0f;
+    for (size_t i = 0; i < utf8.size();) {
+        uint32_t cp = next_utf8_codepoint(utf8, i);
+        cps.push_back(cp);
+        total_w += is_cjk_wide_codepoint(cp) ? cjk_adv : ascii_adv;
+    }
+
     float x = r.x;
     if (align == 1) x = r.x + std::max(0.0f, (r.w - total_w) * 0.5f);
     else if (align == 2) x = r.x + std::max(0.0f, r.w - total_w);
     float y = r.y + std::max(0.0f, (r.h - 7.0f * scale) * 0.5f);
 
-    for (unsigned char ch_byte : utf8) {
+    for (uint32_t cp : cps) {
+        if (is_cjk_wide_codepoint(cp)) {
+            float gw = static_cast<float>(8 * scale);
+            float gh = static_cast<float>(7 * scale);
+            if (x + gw > r.x + r.w) break;
+            // Render distinct full-width bordered CJK fallback box (never silent drop).
+            stroke_rect_premul(buf, cw, ch, stride, {x, y, gw, gh},
+                               static_cast<float>(scale), col, opacity);
+            fill_rect_premul(buf, cw, ch, stride,
+                             {x + 2 * scale, y + 3 * scale, 4 * static_cast<float>(scale), static_cast<float>(scale)},
+                             col, opacity * 0.7f);
+            cjk_fallback_hits_++;
+            x += cjk_adv;
+            continue;
+        }
         if (x + 5 * scale > r.x + r.w) break;
-        const uint8_t* glyph = ascii_glyph_5x7(static_cast<char>(ch_byte));
-        for (int row = 0; row < 7; ++row) {
-            uint8_t bits = glyph[row];
-            if (!bits) continue;
-            for (int col_i = 0; col_i < 5; ++col_i) {
-                if (bits & (1u << (4 - col_i))) {
-                    fill_rect_premul(buf, cw, ch, stride,
-                                     {x + col_i * scale, y + row * scale,
-                                      static_cast<float>(scale), static_cast<float>(scale)},
-                                     col, opacity);
+        if (cp < 0x80) {
+            bool hit = false;
+            const uint8_t* glyph = ascii_glyph_5x7(static_cast<char>(cp), hit);
+            if (hit) ascii_glyph_hits_++; else other_fallback_hits_++;
+            for (int row = 0; row < 7; ++row) {
+                uint8_t bits = glyph[row];
+                if (!bits) continue;
+                for (int col_i = 0; col_i < 5; ++col_i) {
+                    if (bits & (1u << (4 - col_i))) {
+                        fill_rect_premul(buf, cw, ch, stride,
+                                         {x + col_i * scale, y + row * scale,
+                                          static_cast<float>(scale), static_cast<float>(scale)},
+                                         col, opacity);
+                    }
                 }
             }
+        } else {
+            other_fallback_hits_++;
+            stroke_rect_premul(buf, cw, ch, stride,
+                               {x, y, 5.0f * scale, 7.0f * scale},
+                               static_cast<float>(scale), col, opacity);
         }
-        x += adv;
+        x += ascii_adv;
     }
 }
 
@@ -331,6 +440,8 @@ bool SoftwareRasterBackend::render(const LayoutResult& layout,
         out_surface.pixels.assign(tbytes, 0);
         downscale_area_premul_bgra(canvas_4k_.data(), cw, ch, cstride,
                                    out_surface.pixels.data(), tw, th, tstride);
+        // REV-042: account for downscale scratch output buffer as well as 4K canvas.
+        cache_bytes_ = canvas_4k_.capacity() + out_surface.pixels.capacity();
     }
     return true;
 }

@@ -56,6 +56,11 @@ struct priv {
         bool bare;          // declared by the disc, no codec parameters yet
         int64_t seg;        // id of the segment its last packet mapped into
         struct mp_codec_params *codec; // adopted after it was published
+        // REV-030: per-stream 90k unwrap history & preroll status (no cross-track sharing)
+        int64_t seg_90k_id;
+        struct bd_seg_record seg_pts_90k;
+        struct bd_seg_record seg_dts_90k;
+        bool last_in_window;
     } *ostate;
     int num_ostate;
 
@@ -661,8 +666,8 @@ static void map_packet(struct demuxer *demuxer, struct sh_stream *sh,
         apply_presence(demuxer, id);
 
     if (seg->has_90k_bounds && p->is_bd) {
-        if (p->active_seg_id_90k != id) {
-            p->active_seg_90k = (struct bd_seg_record){
+        if (os->seg_90k_id != id) {
+            struct bd_seg_record init = {
                 .source_segment = seg->source_segment,
                 .mpls = seg->mpls,
                 .play_item = seg->play_item,
@@ -672,20 +677,31 @@ static void map_packet(struct demuxer *demuxer, struct sh_stream *sh,
                 .out_time_90k = seg->out_time_90k,
                 .start_time_90k = seg->start_time_90k,
             };
+            os->seg_pts_90k = init;
+            os->seg_dts_90k = init;
+            os->seg_90k_id = id;
+            p->active_seg_90k = init;
             p->active_seg_id_90k = id;
         }
+        bool in_window = true;
         if (pkt->pts != MP_NOPTS_VALUE && pkt->pts >= 0) {
             int64_t pl90 = 0;
             uint64_t raw_pts = (uint64_t)llround(pkt->pts * 90000.0);
-            bd_clock_map_pts_90k(&p->active_seg_90k, raw_pts, &pl90, NULL);
+            in_window = bd_clock_map_pts_90k(&os->seg_pts_90k, raw_pts, &pl90, NULL);
             pkt->pts = (double)pl90 / 90000.0;
         }
         if (pkt->dts != MP_NOPTS_VALUE && pkt->dts >= 0) {
-            struct bd_seg_record tmp = p->active_seg_90k;
             int64_t pl90 = 0;
             uint64_t raw_dts = (uint64_t)llround(pkt->dts * 90000.0);
-            bd_clock_map_pts_90k(&tmp, raw_dts, &pl90, NULL);
+            (void)bd_clock_map_pts_90k(&os->seg_dts_90k, raw_dts, &pl90, NULL);
             pkt->dts = (double)pl90 / 90000.0;
+        }
+        os->last_in_window = in_window;
+        if (!in_window) {
+            // REV-030: pre-roll / out-of-window sample stays decodeable but is
+            // flagged as back_preroll so presentation layer never treats it as
+            // displayed frame or resume anchor.
+            pkt->back_preroll = true;
         }
         os->seg = id;
         return;

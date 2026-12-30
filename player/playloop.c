@@ -1354,6 +1354,7 @@ void run_playloop(struct MPContext *mpctx)
 
     update_vo_chain_el_pair(mpctx);
     yu_ui_mpv_drain_actions(mpctx);
+    yu_ui_mpv_consume_pending_layer(mpctx);
 
     handle_cursor_autohide(mpctx);
     handle_vo_events(mpctx);

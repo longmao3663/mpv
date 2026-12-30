@@ -68,6 +68,9 @@ class SoftwareRasterBackend {
 
     uint64_t cache_bytes() const { return cache_bytes_; }
     uint64_t cache_budget_bytes() const { return max_cache_bytes_; }
+    uint64_t ascii_glyph_hits() const { return ascii_glyph_hits_; }
+    uint64_t cjk_fallback_hits() const { return cjk_fallback_hits_; }
+    uint64_t other_fallback_hits() const { return other_fallback_hits_; }
 
  private:
     void clear_surface(std::vector<uint8_t>& buf, int32_t w, int32_t h, uint32_t stride);
@@ -83,6 +86,9 @@ class SoftwareRasterBackend {
 
     uint64_t max_cache_bytes_ = YU_UI_DEFAULT_MAX_CACHE_BYTES;
     uint64_t cache_bytes_ = 0;
+    uint64_t ascii_glyph_hits_ = 0;
+    uint64_t cjk_fallback_hits_ = 0;
+    uint64_t other_fallback_hits_ = 0;
     std::vector<uint8_t> canvas_4k_; // reusable 3840x2176 aligned premul BGRA buffer (~31.88 MiB)
 };
 

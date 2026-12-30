@@ -164,6 +164,10 @@ int yu_session_init(struct MPContext *mpctx)
     yu->mpctx = mpctx;
     yu->worker_mode = true;
     yu->controller_pid = mpctx->opts->yu_controller_pid;
+    {
+        int64_t start_ns = mp_time_ns();
+        yu->worker_start_time_ns = start_ns > 0 ? (uint64_t)start_ns : 0;
+    }
     snprintf(yu->session_id, sizeof(yu->session_id), "%s", mpctx->opts->yu_session_id);
     yu->lifecycle = YU_LIFECYCLE_CONNECTING;
     yu->revision = 1;
@@ -465,15 +469,25 @@ void yu_session_sync_disc_state(struct MPContext *mpctx,
     }
     if (yu->disc_mpls != nav->playlist || yu->disc_play_item != nav->play_item ||
         yu->disc_clip_index != nav->clip_index || yu->disc_angle != nav->angle ||
-        yu->disc_source_segment != nav->source_segment) {
+        yu->disc_source_segment != nav->source_segment ||
+        yu->disc_chapter != nav->chapter) {
         yu->disc_mpls = nav->playlist;
         yu->disc_play_item = nav->play_item;
         yu->disc_clip_index = nav->clip_index;
         yu->disc_angle = nav->angle;
         yu->disc_source_segment = nav->source_segment;
+        yu->disc_chapter = nav->chapter;
         changed = true;
     }
-    yu->disc_playlist_time_ms = nav->playlist_time_ms;
+    // REV-031: propagate meaningful playlist_time_ms progression to revision
+    // so live disc progress never freezes at 0 ms.
+    if (nav->playlist_time_ms != yu->disc_playlist_time_ms) {
+        if ((yu->disc_playlist_time_ms == 0 && nav->playlist_time_ms > 0) ||
+            (nav->playlist_time_ms / 250 != yu->disc_playlist_time_ms / 250)) {
+            changed = true;
+        }
+        yu->disc_playlist_time_ms = nav->playlist_time_ms;
+    }
     yu->disc_bdj_detected = nav->bdj_detected;
     yu->disc_libjvm_detected = nav->libjvm_detected;
     yu->disc_bdj_handled = nav->bdj_handled;
@@ -650,8 +664,9 @@ void yu_idempotency_record(struct yu_session_ctx *yu,
     e->output_epoch = output_epoch;
     e->revision = revision;
 
-    char *buf = talloc_strdup(yu, "");
+    char *buf;
     if (result && result->format != MPV_FORMAT_NONE) {
+        buf = talloc_strdup(yu, "");
         json_write(&buf, (struct mpv_node *)result);
     } else {
         buf = talloc_strdup(yu, "{}");

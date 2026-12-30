@@ -189,7 +189,8 @@ static MP_THREAD_VOID client_thread(void *p)
 
                 while (bstrchr(client_msg, '\n') != -1) {
                     int nl = bstrchr(client_msg, '\n');
-                    if (arg->yu_worker_mode && nl > YU_IPC_MAX_LINE_BYTES) {
+                    // REV-035: enforce <= YU_IPC_MAX_LINE_BYTES (65536) INCLUDING '\n'.
+                    if (arg->yu_worker_mode && nl >= YU_IPC_MAX_LINE_BYTES) {
                         ipc_write_str(arg, "{\"request_id\":0,\"error\":\"ERR_FRAME_TOO_LARGE\",\"data\":null}\n");
                         goto done;
                     }
@@ -207,7 +208,7 @@ static MP_THREAD_VOID client_thread(void *p)
 
                     talloc_free(reply_msg);
                 }
-                if (arg->yu_worker_mode && client_msg.len > YU_IPC_MAX_LINE_BYTES) {
+                if (arg->yu_worker_mode && client_msg.len >= YU_IPC_MAX_LINE_BYTES) {
                     ipc_write_str(arg, "{\"request_id\":0,\"error\":\"ERR_FRAME_TOO_LARGE\",\"data\":null}\n");
                     goto done;
                 }

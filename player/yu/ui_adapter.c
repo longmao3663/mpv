@@ -21,6 +21,7 @@
 #include "common/common.h"
 #include "common/msg.h"
 #include "demux/demux.h"
+#include "demux/stheader.h"
 #include "misc/dispatch.h"
 #include "options/m_property.h"
 #include "options/options.h"
@@ -32,6 +33,7 @@
 #include "sub/osd.h"
 #include "sub/osd_state.h"
 #include "video/mp_image.h"
+#include "video/out/vo.h"
 
 struct yu_ui_layer_ref_box {
     yu_ui_layer_t layer;
@@ -305,7 +307,33 @@ static void on_ui_request_redraw(void *user_data, uint64_t deadline_monotonic_us
     struct MPContext *mpctx = user_data;
     if (!mpctx || !mpctx->yu_session)
         return;
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    // REV-022: mark dirty so playloop consumes the latest async layer & wakes VO redraw.
+    if (yu->ui_action_lock_init) {
+        mp_mutex_lock(&yu->ui_action_lock);
+        yu->ui_layer_dirty = true;
+        mp_mutex_unlock(&yu->ui_action_lock);
+    }
     mp_wakeup_core(mpctx);
+}
+
+void yu_ui_mpv_consume_pending_layer(struct MPContext *mpctx)
+{
+    if (!mpctx || !mpctx->yu_session || !mpctx->yu_session->ui_action_lock_init)
+        return;
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    bool dirty = false;
+    mp_mutex_lock(&yu->ui_action_lock);
+    dirty = yu->ui_layer_dirty;
+    yu->ui_layer_dirty = false;
+    mp_mutex_unlock(&yu->ui_action_lock);
+    if (!dirty)
+        return;
+    uint64_t prev_rev = yu->ui_last_uploaded_rev;
+    yu_ui_mpv_sync_osd(mpctx);
+    if (yu->ui_last_uploaded_rev != prev_rev && mpctx->video_out) {
+        vo_redraw(mpctx->video_out);
+    }
 }
 
 void yu_ui_mpv_init(struct MPContext *mpctx)
@@ -377,7 +405,8 @@ void yu_ui_mpv_publish_state(struct MPContext *mpctx)
     s.paused = mpctx->opts ? (mpctx->opts->pause ? 1 : 0) : 0;
     s.muted = mpctx->opts ? (mpctx->opts->softvol_mute ? 1 : 0) : 0;
     s.fullscreen = yu->fullscreen_intent ? 1 : 0;
-    s.sub_visible = 1;
+    s.sub_visible = (mpctx->opts && mpctx->opts->subs_shared)
+        ? (mpctx->opts->subs_shared->sub_visibility[0] ? 1 : 0) : 1;
     s.disc_menu_visible = yu->disc_menu_visible ? 1 : 0;
     s.disc_has_popup = yu->disc_popup_available ? 1 : 0;
     s.disc_input_allowed = (yu->disc_menu_visible || yu->disc_popup_available) ? 1 : 0;
@@ -393,10 +422,56 @@ void yu_ui_mpv_publish_state(struct MPContext *mpctx)
     s.duration_sec = (dur != MP_NOPTS_VALUE && dur >= 0 && !isnan(dur)) ? dur : 0.0;
     s.volume = mpctx->opts ? mpctx->opts->softvol_volume : 100.0;
 
+    // REV-041: populate real audio/subtitle tracks, chapters & P4CD diagnostics.
+    s.chapter_count = mpctx->num_chapters > 0 ? mpctx->num_chapters : 0;
+    s.chapter_index = get_current_chapter(mpctx);
+    s.video_src_w = (int32_t)yu->viewport_width_px;
+    s.video_src_h = (int32_t)yu->viewport_height_px;
+    for (int i = 0; i < mpctx->num_tracks; i++) {
+        struct track *t = mpctx->tracks[i];
+        if (!t)
+            continue;
+        if (t->type == STREAM_AUDIO && s.num_audio_tracks < YU_UI_MAX_TRACKS) {
+            yu_ui_track_info_t *dst = &s.audio_tracks[s.num_audio_tracks++];
+            dst->id = t->user_tid;
+            dst->selected = t->selected ? 1 : 0;
+            dst->is_bitmap = 0;
+            if (t->lang)
+                snprintf(dst->lang, sizeof(dst->lang), "%s", t->lang);
+            if (t->title)
+                snprintf(dst->title, sizeof(dst->title), "%s", t->title);
+        } else if (t->type == STREAM_SUB && s.num_sub_tracks < YU_UI_MAX_TRACKS) {
+            yu_ui_track_info_t *dst = &s.sub_tracks[s.num_sub_tracks++];
+            dst->id = t->user_tid;
+            dst->selected = t->selected ? 1 : 0;
+            dst->is_bitmap = (t->stream && t->stream->codec &&
+                              t->stream->codec->codec &&
+                              (strcmp(t->stream->codec->codec, "hdmv_pgs_subtitle") == 0 ||
+                               strcmp(t->stream->codec->codec, "dvd_subtitle") == 0)) ? 1 : 0;
+            if (t->lang)
+                snprintf(dst->lang, sizeof(dst->lang), "%s", t->lang);
+            if (t->title)
+                snprintf(dst->title, sizeof(dst->title), "%s", t->title);
+        }
+    }
+
     snprintf(s.session_id, sizeof(s.session_id), "%s", yu->session_id);
     snprintf(s.title, sizeof(s.title), "%s", yu->title);
     snprintf(s.source_kind, sizeof(s.source_kind), "%s", yu->source_kind);
     snprintf(s.mapper_name, sizeof(s.mapper_name), "%s", yu->dv_mode);
+    snprintf(s.degrade_reason, sizeof(s.degrade_reason), "%s", yu->video_degrade_reason);
+    snprintf(s.audio_format, sizeof(s.audio_format), "%s",
+             yu->audio_receipt.sample_or_spdif_format[0]
+                 ? yu->audio_receipt.sample_or_spdif_format : "unknown");
+    snprintf(s.output_device, sizeof(s.output_device), "%s",
+             yu->audio_output_device[0] ? yu->audio_output_device : "auto");
+    snprintf(s.dv_declared, sizeof(s.dv_declared), "%s",
+             yu->video_declared_source == DV_SOURCE_UNKNOWN ? "unknown" : "dv");
+    snprintf(s.dv_rpu_status, sizeof(s.dv_rpu_status), "%s",
+             yu->video_rpu_valid ? "valid" : "none");
+    snprintf(s.dv_bl_el, sizeof(s.dv_bl_el), "%s",
+             yu->video_el_type == DV_EL_FEL ? "BL+FEL" :
+             yu->video_el_type == DV_EL_MEL ? "BL+MEL" : "BL");
 
     yu_ui_publish_state(yu->ui, &s);
 }
@@ -411,6 +486,12 @@ void yu_ui_mpv_sync_osd(struct MPContext *mpctx)
     yu_ui_status_t st = yu_ui_acquire_layer(yu->ui, ++yu->ui_frame_key,
                                             (uint64_t)yu->geometry_revision, &layer);
     if (st != YU_UI_OK) {
+        // REV-023: clear OSD on stale geometry so old frame never lingers after resize.
+        if (st == YU_UI_ERR_STALE_GEOMETRY) {
+            osd_set_bitmaps(mpctx->osd, OSDTYPE_YU_UI, NULL);
+            if (mpctx->video_out)
+                vo_redraw(mpctx->video_out);
+        }
         return;
     }
 

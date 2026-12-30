@@ -43,6 +43,7 @@
 #include "options/options.h"
 #include "options/path.h"
 #include "osdep/threads.h"
+#include "osdep/timer.h"
 #include "stream.h"
 #include "bluray_state.h"
 #include "osdep/io.h"
@@ -190,6 +191,9 @@ struct bluray_priv_s {
     char requested_entry[32];
     char actual_entry[32];
     uint64_t source_segment_seq;
+    // REV-031: separate confirmed/presented PlayItem & segment from prefetch seq
+    uint64_t presented_source_segment;
+    int presented_playitem;
     struct bd_menu_failure_ctx failure;
     uint64_t failure_seq;
     bool bdj_detected;
@@ -693,12 +697,18 @@ static void bluray_stream_close(stream_t *s)
             bd_register_overlay_proc(priv->bd, NULL, NULL);
             bd_register_argb_overlay_proc(priv->bd, NULL, NULL, NULL);
         }
-        for (int spin = 0; spin < 1000; spin++) {
+        // REV-043: bounded sleeping drain barrier before bd_close (avoids tight spin).
+        bool drained = false;
+        for (int wait_i = 0; wait_i < 100; wait_i++) {
             mp_mutex_lock(&priv->overlay_lock);
-            bool ready = bd_cb_gen_can_close(&priv->cb_gen);
+            drained = bd_cb_gen_can_close(&priv->cb_gen);
             mp_mutex_unlock(&priv->overlay_lock);
-            if (ready)
+            if (drained)
                 break;
+            mp_sleep_ns(MP_TIME_MS_TO_NS(1));
+        }
+        if (!drained) {
+            MP_WARN(s, "bluray overlay callback drain timed out before bd_close\n");
         }
     }
     if (priv->title_info) {
@@ -973,6 +983,26 @@ static int bluray_stream_fill_buffer(stream_t *s, void *buf, int len)
                 mp_mutex_unlock(&b->overlay_lock);
             }
             b->data_delivered = true;
+            // REV-031: update real 90 kHz playback timestamp & presented segment
+            // safely without invoking bd_tell_time() on clips lacking EP_MAP (which
+            // SIGSEGVs in libbluray 1.3.x during stream_read_peek / minimal BDMVs).
+            uint64_t tell_pos = b->bd ? bd_tell(b->bd) : 0;
+            mp_mutex_lock(&b->overlay_lock);
+            const BLURAY_CLIP_INFO *cur_ci = bd_current_clip(b);
+            if (cur_ci && cur_ci->out_time > cur_ci->in_time) {
+                uint64_t span_90k = cur_ci->out_time - cur_ci->in_time;
+                uint64_t est_90k = cur_ci->start_time;
+                uint64_t clip_bytes = (uint64_t)cur_ci->pkt_count * 192u;
+                if (clip_bytes > 0 && tell_pos > 0) {
+                    uint64_t clamped = tell_pos < clip_bytes ? tell_pos : clip_bytes;
+                    est_90k += (uint64_t)(((unsigned __int128)clamped * span_90k) / clip_bytes);
+                }
+                if (est_90k >= b->last_tell_time_90k || b->presented_playitem != b->current_playitem)
+                    b->last_tell_time_90k = est_90k;
+            }
+            b->presented_playitem = b->current_playitem;
+            b->presented_source_segment = b->source_segment_seq;
+            mp_mutex_unlock(&b->overlay_lock);
             return n;
         }
 
@@ -1404,11 +1434,12 @@ static int bluray_stream_control(stream_t *s, int cmd, void *arg)
             .popup_available = b->popup_available,
             .still_indefinite = b->still_indefinite,
             .playlist = b->current_playlist,
-            .play_item = b->current_playitem,
-            .clip_index = b->current_playitem >= 0 ? b->current_playitem : 0,
+            .play_item = b->data_delivered ? b->presented_playitem : b->current_playitem,
+            .clip_index = (b->data_delivered ? b->presented_playitem : b->current_playitem) >= 0
+                ? (b->data_delivered ? b->presented_playitem : b->current_playitem) : 0,
             .chapter = -1,
             .playlist_time_ms = (int64_t)((b->last_tell_time_90k * UINT64_C(1000)) / BD_TIMEBASE),
-            .source_segment = b->source_segment_seq,
+            .source_segment = b->data_delivered ? b->presented_source_segment : b->source_segment_seq,
             .in_time_90k = ci ? ci->in_time : 0,
             .out_time_90k = ci ? ci->out_time : 0,
             .start_time_90k = ci ? ci->start_time : 0,
@@ -1494,17 +1525,26 @@ static int bluray_stream_control(stream_t *s, int cmd, void *arg)
                 bd_menu_failure_reset(&b->failure);
                 b->discontinuity_id++;
                 mp_mutex_unlock(&b->overlay_lock);
+            } else {
+                // REV-029: main title failed to open — issue a NEW failure_id and keep pending.
+                mp_mutex_lock(&b->overlay_lock);
+                b->menu_failure_pending = true;
+                b->actual_entry[0] = '\0';
+                bd_menu_failure_set(&b->failure, BD_FAIL_BD_PLAY_FAILED,
+                                    true, b->num_titles > 0, ++b->failure_seq);
+                mp_mutex_unlock(&b->overlay_lock);
             }
         } else if (rc == BD_DECIDE_OK && ch == BD_CHOICE_CANCEL) {
             mp_mutex_lock(&b->overlay_lock);
             b->menu_failure_pending = false;
+            b->actual_entry[0] = '\0';
+            bd_menu_failure_reset(&b->failure);
             mp_mutex_unlock(&b->overlay_lock);
         } else if (rc == BD_DECIDE_OK && ch == BD_CHOICE_RETRY) {
-            mp_mutex_lock(&b->overlay_lock);
+            // REV-043: call external libbluray bd_get_disc_info strictly OUTSIDE overlay_lock.
             const BLURAY_DISC_INFO *info = bd_get_disc_info(b->bd);
             bool can_retry = info && (!info->bdj_detected || info->bdj_handled) &&
                              !info->no_menu_support;
-            mp_mutex_unlock(&b->overlay_lock);
             if (can_retry && bd_play(b->bd)) {
                 mp_mutex_lock(&b->overlay_lock);
                 b->hdmv_mode = true;
@@ -1512,6 +1552,14 @@ static int bluray_stream_control(stream_t *s, int cmd, void *arg)
                 snprintf(b->actual_entry, sizeof(b->actual_entry), "bd://menu");
                 bd_menu_failure_reset(&b->failure);
                 b->discontinuity_id++;
+                mp_mutex_unlock(&b->overlay_lock);
+            } else {
+                // REV-029: retry failed — issue a NEW failure_id and keep choice screen pending.
+                mp_mutex_lock(&b->overlay_lock);
+                b->menu_failure_pending = true;
+                b->actual_entry[0] = '\0';
+                bd_menu_failure_set(&b->failure, BD_FAIL_BD_PLAY_FAILED,
+                                    true, b->num_titles > 0, ++b->failure_seq);
                 mp_mutex_unlock(&b->overlay_lock);
             }
         }

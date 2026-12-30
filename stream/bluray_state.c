@@ -10,7 +10,17 @@
 static uint64_t unwrap_90k(struct bd_seg_record *seg, uint64_t raw)
 {
     uint64_t masked = raw & BD_CLOCK_90K_MASK;
-    if (seg->has_last_raw) {
+    if (!seg->has_last_raw) {
+        // REV-030: anchor first packet after open/seek against segment in_time
+        // so a packet arriving just after a 33-bit wrap gets the right cycle
+        // instead of a massive negative offset.
+        uint64_t anchor = seg->in_time_90k & BD_CLOCK_90K_MASK;
+        if (masked < anchor && (anchor - masked) > BD_CLOCK_90K_HALF) {
+            seg->wrap_offset_90k = (int64_t)BD_CLOCK_90K_WRAP;
+        } else {
+            seg->wrap_offset_90k = 0;
+        }
+    } else {
         if (masked < seg->last_raw_90k &&
             (seg->last_raw_90k - masked) > BD_CLOCK_90K_HALF) {
             seg->wrap_offset_90k += (int64_t)BD_CLOCK_90K_WRAP;

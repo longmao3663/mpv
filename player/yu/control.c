@@ -190,6 +190,8 @@ static void fill_caps_array(struct mpv_node *parent_map, const char *key)
 
 static bool get_int_field(const struct mpv_node *map, const char *key, int64_t *out)
 {
+    if (!map || map->format != MPV_FORMAT_NODE_MAP || !key || !out)
+        return false;
     struct mpv_node *n = node_map_get((struct mpv_node *)map, key);
     if (!n || n->format != MPV_FORMAT_INT64)
         return false;
@@ -199,6 +201,8 @@ static bool get_int_field(const struct mpv_node *map, const char *key, int64_t *
 
 static bool get_double_field(const struct mpv_node *map, const char *key, double *out)
 {
+    if (!map || map->format != MPV_FORMAT_NODE_MAP || !key || !out)
+        return false;
     struct mpv_node *n = node_map_get((struct mpv_node *)map, key);
     if (!n)
         return false;
@@ -215,6 +219,8 @@ static bool get_double_field(const struct mpv_node *map, const char *key, double
 
 static bool get_bool_field(const struct mpv_node *map, const char *key, bool *out)
 {
+    if (!map || map->format != MPV_FORMAT_NODE_MAP || !key || !out)
+        return false;
     struct mpv_node *n = node_map_get((struct mpv_node *)map, key);
     if (!n || n->format != MPV_FORMAT_FLAG)
         return false;
@@ -224,6 +230,8 @@ static bool get_bool_field(const struct mpv_node *map, const char *key, bool *ou
 
 static const char *get_str_field(const struct mpv_node *map, const char *key)
 {
+    if (!map || map->format != MPV_FORMAT_NODE_MAP || !key)
+        return NULL;
     struct mpv_node *n = node_map_get((struct mpv_node *)map, key);
     if (!n || n->format != MPV_FORMAT_STRING)
         return NULL;
@@ -330,12 +338,35 @@ static int handle_handshake(struct MPContext *mpctx,
         }
     }
 
+    // REV-037: optional controller instance/build validation before accepting handshake.
+    if (payload && payload->format == MPV_FORMAT_NODE_MAP) {
+        const char *exp_build = get_str_field(payload, "expected_build_id");
+        if (exp_build && exp_build[0] && strcmp(exp_build, YU_WORKER_BUILD_ID) != 0) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_IDENTITY_MISMATCH",
+                             "worker_build_id does not match expected_build_id", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+        int64_t req_cpid = 0;
+        if (get_int_field(payload, "controller_pid", &req_cpid) &&
+            req_cpid > 0 && yu->controller_pid > 0 && req_cpid != yu->controller_pid) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_IDENTITY_MISMATCH",
+                             "controller_pid does not match worker launch controller", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+    }
+
     struct mpv_node res = {0};
     node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
     node_map_add_int64(&res, "negotiated_major", YU_PROTOCOL_MAJOR);
     node_map_add_int64(&res, "negotiated_minor", YU_PROTOCOL_MINOR);
     node_map_add_string(&res, "worker_build_id", YU_WORKER_BUILD_ID);
+    node_map_add_string(&res, "build_id", YU_WORKER_BUILD_ID);
+    node_map_add_string(&res, "session_id", yu->session_id);
     node_map_add_int64(&res, "worker_pid", current_worker_pid());
+    node_map_add_int64(&res, "controller_pid", yu->controller_pid);
+    node_map_add_int64(&res, "worker_start_time_ns", (int64_t)yu->worker_start_time_ns);
     fill_caps_array(&res, "capabilities");
 
     struct mpv_node *missing_opt = node_map_add(&res, "missing_optional", MPV_FORMAT_NODE_ARRAY);
@@ -827,59 +858,142 @@ static int handle_set_viewport(struct MPContext *mpctx,
         return MPV_ERROR_SUCCESS;
     }
 
+    // REV-049: strict payload schema, type, bounds, monotonic geometry_revision,
+    // and atomic commit (never mutate yu->viewport_* on rejection or failure).
+    static const char *const kAllowed[] = {
+        "width_px", "height_px", "geometry_revision", "output_epoch",
+        "dpi_scale", "text_scale", "fullscreen", "reduce_motion",
+        "high_contrast", "video_rect", NULL
+    };
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, NULL, 0)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "set-viewport requires valid payload map", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int64_t w = -1, h = -1;
+    if (!get_int_field(payload, "width_px", &w) ||
+        !get_int_field(payload, "height_px", &h) ||
+        w < 0 || h < 0 || w > 16384 || h > 16384) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "set-viewport requires integer width_px/height_px in [0, 16384]", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int64_t grev = yu->geometry_revision + 1;
+    if (node_map_get((struct mpv_node *)payload, "geometry_revision")) {
+        if (!get_int_field(payload, "geometry_revision", &grev) || grev <= 0) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "geometry_revision must be a positive integer", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+        if (grev <= yu->geometry_revision) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_STALE_GEOMETRY",
+                             "geometry_revision must be strictly monotonic", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+    }
+
+    int64_t oep = (int64_t)yu->output_epoch;
+    if (node_map_get((struct mpv_node *)payload, "output_epoch")) {
+        if (!get_int_field(payload, "output_epoch", &oep) || oep < 0) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "output_epoch must be a non-negative integer", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+    }
+
+    double dpi = yu->dpi_scale > 0.0 ? yu->dpi_scale : 1.0;
+    if (node_map_get((struct mpv_node *)payload, "dpi_scale")) {
+        if (!get_double_field(payload, "dpi_scale", &dpi) || !isfinite(dpi) || dpi <= 0.0 || dpi > 8.0) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "dpi_scale must be finite in (0, 8]", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+    }
+
+    double tscale = 1.0;
+    if (node_map_get((struct mpv_node *)payload, "text_scale")) {
+        if (!get_double_field(payload, "text_scale", &tscale) || !isfinite(tscale) || tscale < 0.5 || tscale > 4.0) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "text_scale must be finite in [0.5, 4]", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+    }
+
+    bool fs = yu->fullscreen_intent, rm = false, hc = false;
+    if (node_map_get((struct mpv_node *)payload, "fullscreen") &&
+        !get_bool_field(payload, "fullscreen", &fs)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "fullscreen must be boolean", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    if (node_map_get((struct mpv_node *)payload, "reduce_motion") &&
+        !get_bool_field(payload, "reduce_motion", &rm)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "reduce_motion must be boolean", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    if (node_map_get((struct mpv_node *)payload, "high_contrast") &&
+        !get_bool_field(payload, "high_contrast", &hc)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "high_contrast must be boolean", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
     yu_ui_viewport_t vp = {0};
     vp.struct_size = sizeof(vp);
     vp.abi_version = YU_UI_ABI_VERSION;
-    int64_t w = yu->viewport_width_px, h = yu->viewport_height_px;
-    int64_t grev = yu->geometry_revision + 1;
-    int64_t oep = (int64_t)yu->output_epoch;
-    double dpi = yu->dpi_scale > 0.0 ? yu->dpi_scale : 1.0;
-    double tscale = 1.0;
-    bool fs = yu->fullscreen_intent, rm = false, hc = false;
-
-    get_int_field(payload, "width_px", &w);
-    get_int_field(payload, "height_px", &h);
-    get_int_field(payload, "geometry_revision", &grev);
-    get_int_field(payload, "output_epoch", &oep);
-    get_double_field(payload, "dpi_scale", &dpi);
-    get_double_field(payload, "text_scale", &tscale);
-    get_bool_field(payload, "fullscreen", &fs);
-    get_bool_field(payload, "reduce_motion", &rm);
-    get_bool_field(payload, "high_contrast", &hc);
-
     vp.width_px = (int32_t)w;
     vp.height_px = (int32_t)h;
-    vp.geometry_revision = (uint64_t)(grev > 0 ? grev : 1);
-    vp.output_epoch = (uint64_t)(oep >= 0 ? oep : 0);
-    vp.dpi_scale = dpi > 0.0 ? dpi : 1.0;
-    vp.text_scale = (float)(tscale > 0.0 ? tscale : 1.0);
+    vp.geometry_revision = (uint64_t)grev;
+    vp.output_epoch = (uint64_t)oep;
+    vp.dpi_scale = dpi;
+    vp.text_scale = (float)tscale;
     vp.fullscreen = fs ? 1 : 0;
     vp.reduce_motion = rm ? 1 : 0;
     vp.high_contrast = hc ? 1 : 0;
     vp.video_rect_px.w = (int32_t)w;
     vp.video_rect_px.h = (int32_t)h;
 
-    if (payload) {
-        struct mpv_node *vr = node_map_get((struct mpv_node *)payload, "video_rect");
-        if (vr && vr->format == MPV_FORMAT_NODE_MAP) {
-            int64_t vx = 0, vy = 0, vw = w, vh = h;
-            get_int_field(vr, "x", &vx);
-            get_int_field(vr, "y", &vy);
-            get_int_field(vr, "w", &vw);
-            get_int_field(vr, "h", &vh);
-            vp.video_rect_px.x = (int32_t)vx;
-            vp.video_rect_px.y = (int32_t)vy;
-            vp.video_rect_px.w = (int32_t)vw;
-            vp.video_rect_px.h = (int32_t)vh;
+    struct mpv_node *vr = node_map_get((struct mpv_node *)payload, "video_rect");
+    if (vr) {
+        if (vr->format != MPV_FORMAT_NODE_MAP) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "video_rect must be an object", NULL, true);
+            return MPV_ERROR_SUCCESS;
         }
+        int64_t vx = 0, vy = 0, vw = w, vh = h;
+        if ((node_map_get(vr, "x") && !get_int_field(vr, "x", &vx)) ||
+            (node_map_get(vr, "y") && !get_int_field(vr, "y", &vy)) ||
+            (node_map_get(vr, "w") && !get_int_field(vr, "w", &vw)) ||
+            (node_map_get(vr, "h") && !get_int_field(vr, "h", &vh)) ||
+            vw < 0 || vh < 0 || vw > 16384 || vh > 16384 ||
+            vx < -16384 || vx > 16384 || vy < -16384 || vy > 16384) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "video_rect coordinates out of bounds or invalid type", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+        vp.video_rect_px.x = (int32_t)vx;
+        vp.video_rect_px.y = (int32_t)vy;
+        vp.video_rect_px.w = (int32_t)vw;
+        vp.video_rect_px.h = (int32_t)vh;
     }
 
-    yu->viewport_width_px = w;
-    yu->viewport_height_px = h;
-    yu->geometry_revision = (int64_t)vp.geometry_revision;
-    yu->dpi_scale = vp.dpi_scale;
-    yu->fullscreen_intent = fs;
-
+    // Atomic commit: apply to UI engine FIRST; only commit session state on success.
     yu_ui_status_t st = yu_ui_set_viewport(yu->ui, &vp);
     if (st != YU_UI_OK) {
         record_and_reply(yu, out_result, session_id, operation_id, digest,
@@ -887,6 +1001,11 @@ static int handle_set_viewport(struct MPContext *mpctx,
                          "yu_ui_set_viewport failed", NULL, true);
         return MPV_ERROR_SUCCESS;
     }
+    yu->viewport_width_px = w;
+    yu->viewport_height_px = h;
+    yu->geometry_revision = (int64_t)vp.geometry_revision;
+    yu->dpi_scale = vp.dpi_scale;
+    yu->fullscreen_intent = fs;
     yu_ui_mpv_sync_osd(mpctx);
     yu_ui_stats_t stats = {0};
     yu_ui_get_stats(yu->ui, &stats);
@@ -922,11 +1041,31 @@ static int handle_push_input(struct MPContext *mpctx,
         return MPV_ERROR_SUCCESS;
     }
 
+    // REV-049: validate push-input payload existence & field types before dispatch.
+    const char *ev_kind_str = get_str_field(payload, "event_kind");
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP || !ev_kind_str || !ev_kind_str[0]) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "push-input requires payload map with string event_kind", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    if ((node_map_get((struct mpv_node *)payload, "repeat") &&
+         node_map_get((struct mpv_node *)payload, "repeat")->format != MPV_FORMAT_FLAG) ||
+        (node_map_get((struct mpv_node *)payload, "geometry_revision") &&
+         node_map_get((struct mpv_node *)payload, "geometry_revision")->format != MPV_FORMAT_INT64) ||
+        (node_map_get((struct mpv_node *)payload, "sequence") &&
+         node_map_get((struct mpv_node *)payload, "sequence")->format != MPV_FORMAT_INT64)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "push-input field type mismatch", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
     yu_ui_input_event_t ev = {0};
     ev.struct_size = sizeof(ev);
     ev.abi_version = YU_UI_ABI_VERSION;
     ev.source = parse_input_source(get_str_field(payload, "source"));
-    ev.kind = parse_input_kind(get_str_field(payload, "event_kind"));
+    ev.kind = parse_input_kind(ev_kind_str);
     ev.key_code = parse_key_code(get_str_field(payload, "key_code"));
 
     bool rep = false;
@@ -1067,8 +1206,21 @@ static int handle_disc_open_intent(struct MPContext *mpctx,
     }
 
     int64_t mpls = -1, angle = 1;
-    get_int_field(payload, "mpls", &mpls);
-    get_int_field(payload, "angle", &angle);
+    if (node_map_get((struct mpv_node *)payload, "mpls") &&
+        !get_int_field(payload, "mpls", &mpls)) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "mpls must be an integer", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    if (node_map_get((struct mpv_node *)payload, "angle")) {
+        if (!get_int_field(payload, "angle", &angle) || angle < 1 || angle > 999) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INVALID_REQUEST",
+                             "angle must be an integer in [1, 999]", NULL, true);
+            return MPV_ERROR_SUCCESS;
+        }
+    }
 
     char uri[128];
     bool disc_menu = false;
@@ -1079,10 +1231,10 @@ static int handle_disc_open_intent(struct MPContext *mpctx,
         snprintf(uri, sizeof(uri), "bd://longest");
         disc_menu = false;
     } else if (strcmp(entry, "mpls") == 0) {
-        if (mpls < 0 || mpls > 99999) {
+        if (mpls < 1 || mpls > 99999) {
             record_and_reply(yu, out_result, session_id, operation_id, digest,
                              false, "rejected", "ERR_INVALID_REQUEST",
-                             "mpls must be in range [0, 99999]", NULL, true);
+                             "mpls must be in range [1, 99999]", NULL, true);
             return MPV_ERROR_SUCCESS;
         }
         snprintf(uri, sizeof(uri), "bd://mpls/%05" PRId64, mpls);
@@ -1094,20 +1246,24 @@ static int handle_disc_open_intent(struct MPContext *mpctx,
         return MPV_ERROR_SUCCESS;
     }
 
-    // P3 Q7: explicitly clear stale edition BEFORE opening any disc intent
-    // (fixes stream_bluray.c:1702 edition-overrides-URI defect).
-    // Update via m_config_set_option_cli so stream_bluray's m_config_cache sees it.
+    // REV-045: atomically apply ALL disc-open options (including explicit angle=1 reset
+    // when omitted!) and verify every m_config_set_option_cli return code before committing
+    // session state. Preserve ISO vs BDMV source_kind.
+    char abuf[16];
+    snprintf(abuf, sizeof(abuf), "%" PRId64, angle);
     if (mpctx->mconfig) {
-        m_config_set_option_cli(mpctx->mconfig, bstr0("edition"), bstr0("auto"), 0);
-        m_config_set_option_cli(mpctx->mconfig, bstr0("disc-menu"),
-                                bstr0(disc_menu ? "yes" : "no"), 0);
-        m_config_set_option_cli(mpctx->mconfig, bstr0("bluray-device"),
-                                bstr0(device_path), 0);
-        if (angle >= 1 && angle <= 999) {
-            char abuf[16];
-            snprintf(abuf, sizeof(abuf), "%" PRId64, angle);
-            m_config_set_option_cli(mpctx->mconfig, bstr0("bluray-angle"),
-                                    bstr0(abuf), 0);
+        int r1 = m_config_set_option_cli(mpctx->mconfig, bstr0("edition"), bstr0("auto"), 0);
+        int r2 = m_config_set_option_cli(mpctx->mconfig, bstr0("disc-menu"),
+                                         bstr0(disc_menu ? "yes" : "no"), 0);
+        int r3 = m_config_set_option_cli(mpctx->mconfig, bstr0("bluray-device"),
+                                         bstr0(device_path), 0);
+        int r4 = m_config_set_option_cli(mpctx->mconfig, bstr0("bluray-angle"),
+                                         bstr0(abuf), 0);
+        if (r1 < 0 || r2 < 0 || r3 < 0 || r4 < 0) {
+            record_and_reply(yu, out_result, session_id, operation_id, digest,
+                             false, "rejected", "ERR_INTERNAL",
+                             "failed to apply disc-open-intent configuration", NULL, true);
+            return MPV_ERROR_SUCCESS;
         }
     }
     if (mpctx->opts) {
@@ -1115,13 +1271,15 @@ static int handle_disc_open_intent(struct MPContext *mpctx,
         mpctx->opts->disc_menu = disc_menu;
     }
 
+    size_t dplen = strlen(device_path);
+    bool is_iso = dplen >= 4 && strcasecmp(device_path + dplen - 4, ".iso") == 0;
     snprintf(yu->disc_requested_entry, sizeof(yu->disc_requested_entry), "%s", uri);
     snprintf(yu->disc_device_path, sizeof(yu->disc_device_path), "%s", device_path);
-    snprintf(yu->source_kind, sizeof(yu->source_kind), "bluray_bdmv");
+    snprintf(yu->source_kind, sizeof(yu->source_kind), "%s", is_iso ? "bluray_iso" : "bluray_bdmv");
     yu->disc_edition_cleared_on_open = true;
     yu->disc_menu_opt_enabled = disc_menu;
-    yu->disc_mpls = (mpls >= 0 && mpls <= 99999) ? (int)mpls : -1;
-    yu->disc_angle = (angle >= 1 && angle <= 999) ? (int)angle : 1;
+    yu->disc_mpls = (strcmp(entry, "mpls") == 0) ? (int)mpls : -1;
+    yu->disc_angle = (int)angle;
     yu->disc_actual_entry[0] = '\0';
     snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "none");
     yu->disc_failure_id[0] = '\0';
@@ -1133,6 +1291,8 @@ static int handle_disc_open_intent(struct MPContext *mpctx,
     struct mpv_node res = {0};
     node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
     node_map_add_string(&res, "requested_entry", uri);
+    node_map_add_string(&res, "source_kind", yu->source_kind);
+    node_map_add_int64(&res, "angle", angle);
     node_map_add_flag(&res, "edition_cleared", true);
     node_map_add_flag(&res, "disc_menu_enabled", disc_menu);
     node_map_add_int64(&res, "edition_id", mpctx->opts ? mpctx->opts->edition_id : -1);
@@ -1182,7 +1342,28 @@ static int handle_disc_menu_failure_choice(struct MPContext *mpctx,
         if (stream_control(s, STREAM_CTRL_MENU_FAILURE_DECIDE, &req) == STREAM_OK) {
             if (req.result_rc == BD_DECIDE_OK || req.result_rc == BD_DECIDE_ALREADY_SAME) {
                 bool dup = (req.result_rc == BD_DECIDE_ALREADY_SAME);
-                if (req.actual_entry[0])
+                bool is_cancel = strcmp(choice, "cancel") == 0;
+                bool open_confirmed = req.actual_entry[0] != '\0';
+                // REV-029: only clear failure & claim open when actual_entry is confirmed
+                // (or explicitly cancelled). Never report opening failure as success!
+                if (!is_cancel && !open_confirmed) {
+                    struct stream_nav_state post = {0};
+                    if (stream_control(s, STREAM_CTRL_GET_NAV_STATE, &post) == STREAM_OK) {
+                        yu_session_sync_disc_state(mpctx, &post, false);
+                    }
+                    struct mpv_node res = {0};
+                    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+                    node_map_add_string(&res, "failure_id", yu->disc_failure_id);
+                    node_map_add_string(&res, "choice", choice);
+                    node_map_add_string(&res, "open_state", "failed");
+                    node_map_add_string(&res, "actual_entry", "");
+                    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                                     false, "rejected", "ERR_MENU_OPEN_FAILED",
+                                     "selected action failed to open target entry", &res, true);
+                    talloc_free(res.u.list);
+                    return MPV_ERROR_SUCCESS;
+                }
+                if (open_confirmed)
                     snprintf(yu->disc_actual_entry, sizeof(yu->disc_actual_entry), "%s", req.actual_entry);
                 yu->disc_failure_decided = true;
                 snprintf(yu->disc_failure_winner, sizeof(yu->disc_failure_winner), "%s", choice);
@@ -1193,6 +1374,7 @@ static int handle_disc_menu_failure_choice(struct MPContext *mpctx,
                 node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
                 node_map_add_string(&res, "failure_id", failure_id);
                 node_map_add_string(&res, "choice", choice);
+                node_map_add_string(&res, "open_state", is_cancel ? "cancelled" : "confirmed");
                 node_map_add_string(&res, "actual_entry", yu->disc_actual_entry);
                 init_envelope(out_result, true, "completed", "OK",
                               dup ? "idempotent replay" : "",
@@ -1250,12 +1432,25 @@ static int handle_disc_menu_failure_choice(struct MPContext *mpctx,
     }
     yu->disc_failure_decided = true;
     snprintf(yu->disc_failure_winner, sizeof(yu->disc_failure_winner), "%s", choice);
+    // REV-029: in session-level fallback (no active stream confirm yet), separate
+    // "accepted / opening" from "actual open confirmed". Never fabricate actual_entry!
+    const char *status_out = "accepted";
+    const char *open_state = "opening";
     if (strcmp(choice, "main_title") == 0) {
-        snprintf(yu->disc_actual_entry, sizeof(yu->disc_actual_entry), "bd://longest");
-        snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "none");
+        snprintf(yu->disc_requested_entry, sizeof(yu->disc_requested_entry), "bd://longest");
+        yu->disc_actual_entry[0] = '\0';
+        status_out = "accepted";
+        open_state = "opening";
+    } else if (strcmp(choice, "retry") == 0) {
+        snprintf(yu->disc_requested_entry, sizeof(yu->disc_requested_entry), "bd://menu");
+        yu->disc_actual_entry[0] = '\0';
+        status_out = "accepted";
+        open_state = "opening";
     } else if (strcmp(choice, "cancel") == 0) {
         yu->disc_actual_entry[0] = '\0';
         snprintf(yu->disc_failure_stage, sizeof(yu->disc_failure_stage), "none");
+        status_out = "completed";
+        open_state = "cancelled";
     }
     yu_session_bump_revision(mpctx);
 
@@ -1263,9 +1458,11 @@ static int handle_disc_menu_failure_choice(struct MPContext *mpctx,
     node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
     node_map_add_string(&res, "failure_id", failure_id);
     node_map_add_string(&res, "choice", choice);
+    node_map_add_string(&res, "open_state", open_state);
+    node_map_add_string(&res, "requested_entry", yu->disc_requested_entry);
     node_map_add_string(&res, "actual_entry", yu->disc_actual_entry);
     record_and_reply(yu, out_result, session_id, operation_id, digest,
-                     true, "completed", "OK", "", &res, true);
+                     true, status_out, "OK", "", &res, true);
     talloc_free(res.u.list);
     return MPV_ERROR_SUCCESS;
 }
