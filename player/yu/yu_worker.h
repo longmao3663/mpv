@@ -17,6 +17,7 @@
 
 #include "misc/bstr.h"
 #include "player/yu/audio_plan.h"
+#include "player/yu/output_manager.h"
 #include "video/dv_core/decode_policy.h"
 #include "video/dv_core/param_catalog.h"
 #include "video/dv_core/policy.h"
@@ -195,6 +196,9 @@ struct yu_session_ctx {
     struct yu_audio_receipt audio_receipt;
     enum yu_audio_codec audio_codec;
     bool audio_sim_active;
+
+    // P5A/P5B DisplayOutputManager, single Present fence & R12 refresh state
+    struct yu_output_manager output_mgr;
 };
 
 // Validation helpers
@@ -257,6 +261,7 @@ int yu_control_execute(struct MPContext *mpctx,
 void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_disc_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_video_state_node(struct MPContext *mpctx, struct mpv_node *out);
+void yu_build_output_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *out);
 void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node *out);
 

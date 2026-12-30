@@ -190,6 +190,8 @@ sources = files(
     'player/yu/snapshot.c',
     'player/yu/ui_adapter.c',
     'player/yu/audio_plan.c',
+    'player/yu/output_manager.c',
+    'video/out/d3d11/tvled_worker_backend.c',
 
     ## clipboard
     'player/clipboard/clipboard.c',

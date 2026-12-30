@@ -82,7 +82,7 @@ void yu_build_session_state_node(struct MPContext *mpctx, struct mpv_node *out)
     const char *cap_names[] = {
         "session_state_v1", "json_ipc_whitelist_v1", "pid_auth_v1",
         "guardian_mock_v1", "native_ui_4k_v1", "disc_nav_v1",
-        "dv_video_state_v1", "cinema_audio_v1", NULL
+        "dv_video_state_v1", "cinema_audio_v1", "display_output_v1", NULL
     };
     for (int i = 0; cap_names[i]; i++) {
         struct mpv_node *el = node_array_add(caps, MPV_FORMAT_NONE);
@@ -295,6 +295,93 @@ void yu_build_video_state_node(struct MPContext *mpctx, struct mpv_node *out)
     node_map_add_int64(out, "param_revision", (int64_t)yu->video_params.revision);
 }
 
+static void add_display_mode_map(struct mpv_node *parent,
+                                 const char *key,
+                                 const struct yu_display_mode *m,
+                                 bool include_tvled_pref,
+                                 bool tvled_pref)
+{
+    struct mpv_node *node = node_map_add(parent, key, MPV_FORMAT_NODE_MAP);
+    node_map_add_int64(node, "width", m->width);
+    node_map_add_int64(node, "height", m->height);
+    node_map_add_int64(node, "refresh_num", m->refresh_num);
+    node_map_add_int64(node, "refresh_den", m->refresh_den);
+    node_map_add_flag(node, "hdr", m->hdr);
+    if (include_tvled_pref) {
+        node_map_add_flag(node, "tv_led_preferred", tvled_pref);
+    } else {
+        node_map_add_flag(node, "wcg", m->wcg);
+        node_map_add_flag(node, "vrr", m->vrr);
+        node_map_add_string(node, "color_format",
+                            m->color_format[0] ? m->color_format : "rgb_full_8b");
+    }
+}
+
+void yu_build_output_state_node(struct MPContext *mpctx, struct mpv_node *out)
+{
+    struct yu_session_ctx *yu = mpctx ? mpctx->yu_session : NULL;
+    add_common_header(out, yu, yu != NULL);
+    if (!yu) {
+        node_map_add_string(out, "reason", "yu_worker_mode_disabled");
+        return;
+    }
+
+    const struct yu_output_manager *m = &yu->output_mgr;
+    node_map_add_string(out, "device_id", m->device_id);
+    node_map_add_string(out, "endpoint_fingerprint", m->endpoint_fingerprint);
+    add_display_mode_map(out, "preferred_mode", &m->preferred_mode, true, yu->tv_led_preferred);
+    add_display_mode_map(out, "actual_mode", &m->actual_mode, false, false);
+    node_map_add_string(out, "transaction_state", yu_output_tx_state_name(m->tx_state));
+    node_map_add_flag(out, "refresh_auto_match_enabled", m->refresh_auto_match_enabled);
+    node_map_add_int64(out, "refresh_source_fps_num", m->source_fps.num);
+    node_map_add_int64(out, "refresh_source_fps_den", m->source_fps.den);
+    node_map_add_int64(out, "refresh_current_hz_num", m->actual_mode.refresh_num);
+    node_map_add_int64(out, "refresh_current_hz_den", m->actual_mode.refresh_den);
+    node_map_add_int64(out, "refresh_match_set_count", (int64_t)m->refresh_match_set_count);
+    node_map_add_int64(out, "refresh_restore_set_count", (int64_t)m->refresh_restore_set_count);
+    node_map_add_int64(out, "signal_handshake_count", (int64_t)m->signal_handshake_count);
+    node_map_add_int64(out, "geometry_revision", (int64_t)m->geometry_revision);
+    node_map_add_int64(out, "layer_revision", (int64_t)m->layer_revision);
+    uint64_t pic_id = m->fence.has_pending
+        ? m->fence.pending.picture_id
+        : m->fence.last_committed_picture_id;
+    uint64_t pseq = m->fence.has_pending
+        ? m->fence.pending.present_seq
+        : (m->fence.next_present_seq > 1 ? m->fence.next_present_seq - 1 : 0);
+    node_map_add_int64(out, "picture_id", (int64_t)pic_id);
+    node_map_add_int64(out, "present_seq", (int64_t)pseq);
+    node_map_add_string(out, "present_result", yu_present_result_name(m->present_result));
+    node_map_add_string(out, "lease_id", m->lease_id);
+    node_map_add_int64(out, "lease_seq", (int64_t)m->lease_seq);
+    node_map_add_string(out, "lease_state", yu_lease_state_name(m->lease_state));
+    node_map_add_string(out, "recovery_state", yu_recovery_state_name(m->recovery_state));
+    if (m->fallback_reason[0])
+        node_map_add_string(out, "fallback_reason", m->fallback_reason);
+    else
+        add_null_field(out, "fallback_reason");
+    /* Without physical receiver evidence, receiver_confirmed MUST remain "unknown". */
+    node_map_add_string(out, "receiver_confirmed",
+                        m->receiver_confirmed[0] ? m->receiver_confirmed : "unknown");
+    node_map_add_flag(out, "initial_snapshot_latched", m->initial_snapshot_latched);
+    add_display_mode_map(out, "initial_snapshot", &m->initial_snapshot, false, false);
+    node_map_add_string(out, "single_clock_owner", "mpv");
+    node_map_add_int64(out, "resync_count", (int64_t)m->resync_count);
+    node_map_add_int64(out, "dropped_late_frames", (int64_t)m->dropped_late_frames);
+    node_map_add_flag(out, "refresh_pending_next_open", m->refresh_pending_next_open);
+    if (m->last_probe.valid) {
+        struct mpv_node *pr = node_map_add(out, "rate_probe", MPV_FORMAT_NODE_MAP);
+        node_map_add_int64(pr, "probe_seq", (int64_t)m->last_probe.probe_seq);
+        node_map_add_string(pr, "endpoint_fingerprint", m->last_probe.endpoint_fingerprint);
+        node_map_add_int64(pr, "output_epoch", (int64_t)m->last_probe.output_epoch);
+        node_map_add_int64(pr, "preference_revision", m->last_probe.preference_revision);
+        node_map_add_int64(pr, "source_segment", (int64_t)m->last_probe.source_segment);
+        node_map_add_int64(pr, "source_fps_num", m->last_probe.source_fps.num);
+        node_map_add_int64(pr, "source_fps_den", m->last_probe.source_fps.den);
+    } else {
+        add_null_field(out, "rate_probe");
+    }
+}
+
 void yu_build_placeholder_state_node(struct MPContext *mpctx, struct mpv_node *out)
 {
     struct yu_session_ctx *yu = mpctx ? mpctx->yu_session : NULL;
@@ -322,7 +409,7 @@ void yu_build_four_domain_snapshot_node(struct MPContext *mpctx, struct mpv_node
     *node_map_add(out, "yu-video-state", MPV_FORMAT_NONE) = video;
 
     struct mpv_node output = {0};
-    yu_build_placeholder_state_node(mpctx, &output);
+    yu_build_output_state_node(mpctx, &output);
     talloc_steal(out->u.list, output.u.list);
     *node_map_add(out, "yu-output-state", MPV_FORMAT_NONE) = output;
 }
@@ -367,5 +454,5 @@ int yu_property_video_state(void *ctx, struct m_property *prop, int action, void
 
 int yu_property_output_state(void *ctx, struct m_property *prop, int action, void *arg)
 {
-    return prop_readonly_node(ctx, action, arg, yu_build_placeholder_state_node);
+    return prop_readonly_node(ctx, action, arg, yu_build_output_state_node);
 }

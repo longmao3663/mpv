@@ -45,6 +45,7 @@ static const char *const kSupportedCaps[] = {
     "disc_nav_v1",
     "dv_video_state_v1",
     "cinema_audio_v1",
+    "display_output_v1",
     NULL
 };
 
@@ -497,7 +498,17 @@ static int handle_set_preferences(struct MPContext *mpctx,
     }
 
     yu->preference_revision = new_rev;
+    bool prev_auto_match = yu->auto_match_source_frame_rate;
     get_bool_field(payload, "auto_match_source_frame_rate", &yu->auto_match_source_frame_rate);
+    bool mid_playback = (yu->lifecycle == YU_LIFECYCLE_ACTIVE ||
+                         yu->lifecycle == YU_LIFECYCLE_RECONFIGURING);
+    if (yu->auto_match_source_frame_rate != prev_auto_match) {
+        yu_output_mgr_set_auto_match_pref(&yu->output_mgr,
+                                          yu->auto_match_source_frame_rate,
+                                          new_rev, mid_playback);
+    } else {
+        yu->output_mgr.preference_revision = new_rev;
+    }
     const char *dv = get_str_field(payload, "dv_mode");
     if (dv)
         snprintf(yu->dv_mode, sizeof(yu->dv_mode), "%s", dv);
@@ -569,6 +580,9 @@ static int handle_set_output_intent(struct MPContext *mpctx,
     get_int_field(payload, "viewport_height_px", &yu->viewport_height_px);
     get_int_field(payload, "geometry_revision", &yu->geometry_revision);
     get_double_field(payload, "dpi_scale", &yu->dpi_scale);
+    if (yu->geometry_revision > 0)
+        yu->output_mgr.geometry_revision = (uint64_t)yu->geometry_revision;
+    yu->output_mgr.tv_led_preferred = yu->tv_led_preferred;
 
     // Q16: tv_led_preferred never overwrites ordinary dv_mode.
     yu_session_refresh_video_route(mpctx);
@@ -1587,6 +1601,282 @@ static int handle_set_audio_intent(struct MPContext *mpctx,
     return MPV_ERROR_SUCCESS;
 }
 
+static int handle_submit_rate_plan(struct MPContext *mpctx,
+                                   const char *session_id,
+                                   const char *operation_id,
+                                   const char *digest,
+                                   const struct mpv_node *payload,
+                                   struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = {
+        "preference_revision", "endpoint_fingerprint", "output_epoch",
+        "source_segment", "source_fps_num", "source_fps_den",
+        "auto_match_enabled", "is_stop_marker_current", "is_exact_or_multiple",
+        "target_width", "target_height", "target_refresh_num", "target_refresh_den",
+        NULL
+    };
+    char bad_key[128] = {0};
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, bad_key, sizeof(bad_key))) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "invalid field in submit-rate-plan", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int64_t pref_rev = 0, out_ep = 0, seg = 0;
+    int64_t fps_num = 0, fps_den = 0;
+    int64_t tw = 0, th = 0, trn = 0, trd = 0;
+    bool auto_en = false, is_stop = false, is_exact = false;
+    const char *ep = get_str_field(payload, "endpoint_fingerprint");
+
+    if (!get_int_field(payload, "preference_revision", &pref_rev) ||
+        !get_int_field(payload, "output_epoch", &out_ep) ||
+        !get_int_field(payload, "source_fps_num", &fps_num) ||
+        !get_int_field(payload, "source_fps_den", &fps_den) ||
+        !get_bool_field(payload, "auto_match_enabled", &auto_en) ||
+        !get_bool_field(payload, "is_stop_marker_current", &is_stop) ||
+        !get_int_field(payload, "target_width", &tw) ||
+        !get_int_field(payload, "target_height", &th) ||
+        !get_int_field(payload, "target_refresh_num", &trn) ||
+        !get_int_field(payload, "target_refresh_den", &trd) ||
+        !ep || !ep[0]) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "submit-rate-plan missing required fields", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+    get_int_field(payload, "source_segment", &seg);
+    get_bool_field(payload, "is_exact_or_multiple", &is_exact);
+
+    struct yu_rate_plan plan = {0};
+    plan.preference_revision = pref_rev;
+    snprintf(plan.endpoint_fingerprint, sizeof(plan.endpoint_fingerprint), "%s", ep);
+    plan.output_epoch = (uint64_t)out_ep;
+    plan.source_segment = seg > 0 ? (uint64_t)seg : yu->output_mgr.source_segment;
+    plan.source_fps.num = (int32_t)fps_num;
+    plan.source_fps.den = (int32_t)fps_den;
+    plan.auto_match_enabled = auto_en;
+    plan.is_stop_marker_current = is_stop;
+    plan.is_exact_or_multiple = is_exact;
+    plan.target_mode.width = (int32_t)tw;
+    plan.target_mode.height = (int32_t)th;
+    plan.target_mode.refresh_num = (int32_t)trn;
+    plan.target_mode.refresh_den = (int32_t)trd;
+    plan.target_mode.hdr = yu->output_mgr.actual_mode.hdr;
+    snprintf(plan.target_mode.color_format, sizeof(plan.target_mode.color_format),
+             "%s", yu->output_mgr.actual_mode.color_format[0]
+                 ? yu->output_mgr.actual_mode.color_format : "rgb_full_8b");
+
+    struct yu_rate_plan_result r = yu_output_mgr_apply_rate_plan(&yu->output_mgr, &plan);
+    yu->output_epoch = yu->output_mgr.output_epoch;
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_flag(&res, "accepted", r.accepted);
+    node_map_add_flag(&res, "applied_switch", r.applied_switch);
+    node_map_add_string(&res, "reason", r.reason ? r.reason : "");
+    node_map_add_int64(&res, "refresh_match_set_count",
+                       (int64_t)yu->output_mgr.refresh_match_set_count);
+    node_map_add_int64(&res, "refresh_restore_set_count",
+                       (int64_t)yu->output_mgr.refresh_restore_set_count);
+    node_map_add_int64(&res, "signal_handshake_count",
+                       (int64_t)yu->output_mgr.signal_handshake_count);
+    node_map_add_int64(&res, "refresh_current_hz_num",
+                       yu->output_mgr.actual_mode.refresh_num);
+    node_map_add_int64(&res, "refresh_current_hz_den",
+                       yu->output_mgr.actual_mode.refresh_den);
+
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     r.accepted, r.accepted ? "completed" : "rejected",
+                     r.accepted ? "OK" : "ERR_INVALID_REQUEST",
+                     r.reason ? r.reason : "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
+static int handle_output_sim_event(struct MPContext *mpctx,
+                                   const char *session_id,
+                                   const char *operation_id,
+                                   const char *digest,
+                                   const struct mpv_node *payload,
+                                   struct mpv_node *out_result)
+{
+    struct yu_session_ctx *yu = mpctx->yu_session;
+    static const char *const kAllowed[] = {
+        "event", "now_ms", "fps_num", "fps_den", "source_segment",
+        "auto_match_enabled", "preference_revision", "mid_playback",
+        "width", "height", "refresh_num", "refresh_den", "hdr",
+        "lease_id", "lease_seq", "picture_id", "source_pts_us",
+        "swapchain_id", "present_hr", "metadata_commit_ok",
+        "operator", NULL
+    };
+    char bad_key[128] = {0};
+    if (!payload || payload->format != MPV_FORMAT_NODE_MAP ||
+        !validate_payload_keys(payload, kAllowed, bad_key, sizeof(bad_key))) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "invalid field in output-sim-event", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    const char *ev = get_str_field(payload, "event");
+    if (!ev || !ev[0]) {
+        record_and_reply(yu, out_result, session_id, operation_id, digest,
+                         false, "rejected", "ERR_INVALID_REQUEST",
+                         "output-sim-event requires event string", NULL, true);
+        return MPV_ERROR_SUCCESS;
+    }
+
+    int64_t now_ms_i = (int64_t)(yu_monotonic_us() / 1000);
+    get_int_field(payload, "now_ms", &now_ms_i);
+    uint64_t now_ms = now_ms_i > 0 ? (uint64_t)now_ms_i : 0;
+
+    bool ok = false;
+    const char *note = "unhandled";
+    struct yu_output_manager *m = &yu->output_mgr;
+
+    if (strcmp(ev, "new_source_fps") == 0) {
+        int64_t fn = 24000, fd = 1001, seg = (int64_t)m->source_segment;
+        get_int_field(payload, "fps_num", &fn);
+        get_int_field(payload, "fps_den", &fd);
+        get_int_field(payload, "source_segment", &seg);
+        struct yu_rate_probe p = yu_output_mgr_emit_rate_probe(
+            m, (struct yu_rational){ (int32_t)fn, (int32_t)fd }, (uint64_t)seg);
+        ok = yu_rational_valid((struct yu_rational){ (int32_t)fn, (int32_t)fd });
+        note = p.valid ? "rate_probe_emitted" : "auto_match_disabled_or_no_probe";
+    } else if (strcmp(ev, "set_auto_match") == 0) {
+        bool en = false, mid = true;
+        int64_t pr = m->preference_revision + 1;
+        get_bool_field(payload, "auto_match_enabled", &en);
+        get_bool_field(payload, "mid_playback", &mid);
+        get_int_field(payload, "preference_revision", &pr);
+        yu->auto_match_source_frame_rate = en;
+        if (pr > yu->preference_revision)
+            yu->preference_revision = pr;
+        yu_output_mgr_set_auto_match_pref(m, en, pr, mid);
+        ok = true;
+        note = en ? (mid ? "auto_match_pending_next_open" : "auto_match_enabled")
+                  : "auto_match_disabled";
+    } else if (strcmp(ev, "enter_tvled") == 0) {
+        const char *lid = get_str_field(payload, "lease_id");
+        int64_t lseq = 1, w = 3840, h = 2160, rn = 24000, rd = 1001;
+        bool hdr = true;
+        get_int_field(payload, "lease_seq", &lseq);
+        get_int_field(payload, "width", &w);
+        get_int_field(payload, "height", &h);
+        get_int_field(payload, "refresh_num", &rn);
+        get_int_field(payload, "refresh_den", &rd);
+        get_bool_field(payload, "hdr", &hdr);
+        struct yu_display_mode tgt = {
+            .width = (int32_t)w, .height = (int32_t)h,
+            .refresh_num = (int32_t)rn, .refresh_den = (int32_t)rd,
+            .hdr = hdr, .color_format = "rgb_full_8b",
+        };
+        const char *err = NULL;
+        ok = yu_output_mgr_begin_preflight(m, lid ? lid : "sim-lease-1",
+                                           (uint64_t)(lseq > 0 ? lseq : 1), &tgt, &err);
+        if (ok) ok = yu_output_mgr_begin_apply(m, &err);
+        if (ok) ok = yu_output_mgr_confirm_active(m, &tgt, &err);
+        note = ok ? "tvled_active_simulated" : (err ? err : "enter_tvled_failed");
+    } else if (strcmp(ev, "leave_dedicated") == 0) {
+        const char *err = NULL;
+        struct yu_display_mode ord = m->last_ordinary_mode;
+        ok = yu_output_mgr_leave_dedicated(m, &ord, &err);
+        note = ok ? "left_dedicated_restored" : (err ? err : "leave_dedicated_failed");
+    } else if (strcmp(ev, "segment_change") == 0) {
+        int64_t seg = (int64_t)m->source_segment + 1;
+        int64_t w = m->actual_mode.width, h = m->actual_mode.height;
+        int64_t rn = m->actual_mode.refresh_num, rd = m->actual_mode.refresh_den;
+        bool hdr = m->actual_mode.hdr;
+        get_int_field(payload, "source_segment", &seg);
+        bool has_mode = get_int_field(payload, "refresh_num", &rn);
+        get_int_field(payload, "refresh_den", &rd);
+        get_int_field(payload, "width", &w);
+        get_int_field(payload, "height", &h);
+        get_bool_field(payload, "hdr", &hdr);
+        struct yu_display_mode hint = {
+            .width = (int32_t)w, .height = (int32_t)h,
+            .refresh_num = (int32_t)rn, .refresh_den = (int32_t)rd,
+            .hdr = hdr, .color_format = "rgb_full_8b",
+        };
+        yu_output_mgr_handle_segment_change(m, (uint64_t)(seg > 0 ? seg : 1),
+                                            has_mode ? &hint : NULL);
+        ok = true;
+        note = "segment_changed_initial_snapshot_preserved";
+    } else if (strcmp(ev, "stage_present") == 0) {
+        int64_t pic = 1, pts = 0, sw = 1;
+        get_int_field(payload, "picture_id", &pic);
+        get_int_field(payload, "source_pts_us", &pts);
+        get_int_field(payload, "swapchain_id", &sw);
+        struct yu_present_key k = {0};
+        snprintf(k.session_id, sizeof(k.session_id), "%s", yu->session_id);
+        k.timeline_epoch = yu->timeline_epoch;
+        k.output_epoch = m->output_epoch;
+        k.picture_id = (uint64_t)(pic > 0 ? pic : 1);
+        k.swapchain_id = (uint64_t)(sw > 0 ? sw : 1);
+        k.source_pts_us = pts;
+        uint64_t assigned = 0;
+        const char *err = NULL;
+        ok = yu_output_mgr_stage_present(m, &k, &assigned, true, &err);
+        note = ok ? "present_staged" : (err ? err : "stage_failed");
+    } else if (strcmp(ev, "present_ok") == 0 ||
+               strcmp(ev, "present_skip") == 0 ||
+               strcmp(ev, "present_fail") == 0 ||
+               strcmp(ev, "metadata_commit_fail") == 0) {
+        int32_t hr = 0;
+        bool meta_ok = true;
+        if (strcmp(ev, "present_skip") == 0) hr = 1;
+        else if (strcmp(ev, "present_fail") == 0) hr = -1;
+        else if (strcmp(ev, "metadata_commit_fail") == 0) meta_ok = false;
+        struct yu_present_key ack = m->fence.pending;
+        struct yu_present_finish_result pr =
+            yu_output_mgr_finish_present(m, &ack, hr, meta_ok);
+        ok = true;
+        note = pr.reason ? pr.reason : ev;
+    } else if (strcmp(ev, "ack_manual_restore") == 0) {
+        const char *op_name = get_str_field(payload, "operator");
+        ok = yu_output_mgr_ack_manual_restore(m, op_name ? op_name : "qa-operator",
+                                              &m->initial_snapshot);
+        note = ok ? "manual_restore_acked" : "manual_restore_rejected";
+    } else {
+        ok = yu_output_mgr_inject_sim_event(m, ev, now_ms, &note);
+    }
+
+    yu->output_epoch = m->output_epoch;
+    if (m->tx_state == YU_OUT_RECOVERY_PENDING) {
+        yu->lifecycle = YU_LIFECYCLE_RECOVERY_PENDING;
+        snprintf(yu->recovery_phase, sizeof(yu->recovery_phase), "recovery_pending");
+    } else if (yu->lifecycle == YU_LIFECYCLE_RECOVERY_PENDING) {
+        yu->lifecycle = YU_LIFECYCLE_ACTIVE;
+        snprintf(yu->recovery_phase, sizeof(yu->recovery_phase), "restored");
+    }
+    yu_session_bump_revision(mpctx);
+
+    struct mpv_node res = {0};
+    node_init(&res, MPV_FORMAT_NODE_MAP, NULL);
+    node_map_add_flag(&res, "event_accepted", ok);
+    node_map_add_string(&res, "event", ev);
+    node_map_add_string(&res, "note", note ? note : "");
+    node_map_add_flag(&res, "simulated", true);
+    node_map_add_string(&res, "transaction_state", yu_output_tx_state_name(m->tx_state));
+    node_map_add_string(&res, "present_result", yu_present_result_name(m->present_result));
+    node_map_add_string(&res, "recovery_state", yu_recovery_state_name(m->recovery_state));
+    node_map_add_int64(&res, "output_epoch", (int64_t)m->output_epoch);
+    node_map_add_int64(&res, "refresh_match_set_count", (int64_t)m->refresh_match_set_count);
+    node_map_add_int64(&res, "refresh_restore_set_count", (int64_t)m->refresh_restore_set_count);
+    node_map_add_int64(&res, "signal_handshake_count", (int64_t)m->signal_handshake_count);
+
+    record_and_reply(yu, out_result, session_id, operation_id, digest,
+                     ok, ok ? "completed" : "rejected",
+                     ok ? "OK" : "ERR_INVALID_REQUEST",
+                     note ? note : "", &res, true);
+    talloc_free(res.u.list);
+    return MPV_ERROR_SUCCESS;
+}
+
 int yu_control_execute(struct MPContext *mpctx,
                        const struct mpv_node *req,
                        struct mpv_node *out_result)
@@ -1726,6 +2016,10 @@ int yu_control_execute(struct MPContext *mpctx,
         rc = handle_set_video_params(mpctx, session_id, operation_id, digest, payload, out_result);
     } else if (strcmp(action, "set-audio-intent") == 0) {
         rc = handle_set_audio_intent(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "submit-rate-plan") == 0) {
+        rc = handle_submit_rate_plan(mpctx, session_id, operation_id, digest, payload, out_result);
+    } else if (strcmp(action, "output-sim-event") == 0) {
+        rc = handle_output_sim_event(mpctx, session_id, operation_id, digest, payload, out_result);
     } else if (is_read_only) {
         rc = handle_get_snapshot(mpctx, session_id, operation_id, payload, out_result);
     } else if (strcmp(action, "set-business-data") == 0) {

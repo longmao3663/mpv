@@ -212,6 +212,18 @@ int yu_session_init(struct MPContext *mpctx)
     yu->audio_receipt.sync_state = YU_ASYNC_UNKNOWN;
     yu->audio_receipt.volume_controllable = true;
 
+    // P5A/P5B DisplayOutputManager defaults (mock/offscreen endpoint only; zero real display calls)
+    struct yu_display_mode initial_mode = {
+        .width = 3840, .height = 2160,
+        .refresh_num = 60, .refresh_den = 1,
+        .hdr = false, .wcg = false, .vrr = false,
+        .color_format = "rgb_full_8b",
+    };
+    yu_output_mgr_init(&yu->output_mgr, yu->session_id,
+                       "mock-sony-a80k", "mock-ep-sony-a80k-hdmi1",
+                       &initial_mode, yu->auto_match_source_frame_rate);
+    yu->output_epoch = yu->output_mgr.output_epoch;
+
     mpctx->yu_session = yu;
     yu_session_refresh_video_route(mpctx);
     yu_ui_mpv_init(mpctx);
@@ -348,6 +360,7 @@ void yu_session_on_seek(struct MPContext *mpctx)
         return;
     struct yu_session_ctx *yu = mpctx->yu_session;
     yu->timeline_epoch++;
+    yu_output_mgr_handle_clock_event(&yu->output_mgr, YU_CLK_SEEK, yu_monotonic_us() / 1000);
     double pos = get_playback_time(mpctx);
     if (pos != MP_NOPTS_VALUE && pos >= 0)
         yu->last_confirmed_position_sec = pos;
@@ -372,6 +385,7 @@ void yu_session_on_eof(struct MPContext *mpctx)
     if (!mpctx || !mpctx->yu_session)
         return;
     struct yu_session_ctx *yu = mpctx->yu_session;
+    yu_output_mgr_handle_clock_event(&yu->output_mgr, YU_CLK_EOF, yu_monotonic_us() / 1000);
     double pos = get_playback_time(mpctx);
     if (pos != MP_NOPTS_VALUE && pos >= 0)
         yu->last_confirmed_position_sec = pos;
